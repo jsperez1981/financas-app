@@ -1,0 +1,6 @@
+tests/telas/
+tests/montagem.png
+tests/resultado_ui.json
+*.json.bak
+tests/ui_test.py
+Telas_do_app_testadas.png
