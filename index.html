@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#141210">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Finanças">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="css/app.css">
+<title>Finanças</title>
+</head>
+<body>
+<header class="topo">
+  <button class="seta" id="mesAnt" aria-label="Mês anterior">‹</button>
+  <h1 id="tituloMes">Finanças</h1>
+  <button class="seta" id="mesProx" aria-label="Próximo mês">›</button>
+</header>
+
+<main id="tela" aria-live="polite"></main>
+
+<nav class="abas" aria-label="Telas">
+  <button data-tela="inicio" class="on">Início</button>
+  <button data-tela="registrar">Registrar</button>
+  <button data-tela="movimentos">Movim.</button>
+  <button data-tela="graficos">Gráficos</button>
+  <button data-tela="conferencia">Conferir</button>
+  <button data-tela="checklist">Checklist</button>
+</nav>
+
+<input type="file" id="arquivo" accept="application/json,.json" hidden>
+<script src="js/logic.js"></script>
+<script src="js/db.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
