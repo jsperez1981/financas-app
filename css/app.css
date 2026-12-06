@@ -15,6 +15,7 @@ main{max-width:560px;margin:0 auto;padding:14px 14px 24px}
 .big{font-size:30px;font-weight:700;line-height:1.1;margin:2px 0}
 .linha{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid var(--ln)}
 .linha:last-child{border-bottom:0}
+.linha.tot{font-weight:700;border-top:1px solid var(--mut)}
 .num{white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums}
 .neg{color:var(--br)}.ok{color:var(--ok)}.wr{color:var(--wr)}
 .bar{height:8px;background:var(--bg);border-radius:4px;overflow:hidden;margin:2px 0 10px}.bar i{display:block;height:100%;background:var(--ink)}.bar i.x{background:var(--br)}

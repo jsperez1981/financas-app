@@ -28,7 +28,14 @@
     if (L.avisoExportar(hoje())) h += `<div class="aviso"><b>Dias 01 a 05: hora do fechamento.</b><br>Exporte o mês que fechou e coloque extratos e faturas na pasta.<button class="btn sec" data-acao="exportarMes">Exportar ${esc(nomeMes(L.somaMes(L.mesDe(hoje()), -1)))}</button></div>`;
     if (!s) return h + `<div class="card vazio">Sem teto para ${esc(nomeMes(mes))}.<br>Importe o arquivo de atualização na tela Conferência.</div>`;
     const env = [['alimentacao', 'Alimentação'], ['transporte', 'Transporte'], ['diversos', 'Diversos (inclui Saúde e Educação)']];
-    h += `<div class="card"><div class="lb">Ainda pode gastar no mês</div><div class="big ${s.disponivel < 0 ? 'neg' : ''}">R$ ${R(s.disponivel)}</div><div class="lb">livre do mês: ${R(s.livre)}${cfg.soConta ? ' · só PIX, débito e dinheiro' : ''}</div></div><div class="card">`;
+    if (mes === L.mesDe(hoje()) && estado.saldo) {
+      const sr = L.saldoReal(estado.saldo, estado.lancamentos, hoje()), cx = L.resumoCaixa(sr, cfg), dif = sr - L.cent(estado.saldo.valor);
+      const dExt = estado.saldo.data.slice(8, 10) + '/' + estado.saldo.data.slice(5, 7);
+      h += `<div class="card"><div class="lb">Saldo real hoje (Itaú + Bradesco)</div><div class="big ${sr < 0 ? 'neg' : ''}" id="saldoReal">R$ ${R(sr)}</div><div class="lb">Extrato de ${dExt}: ${R(L.cent(estado.saldo.valor))} · seus registros: ${dif <= 0 ? '−' : '+'}${R(Math.abs(dif))}</div></div>`;
+      h += `<div class="card"><div class="lb">Pode usar no mês</div><div class="big ${cx.podeUsar < 0 ? 'neg' : ''}" id="podeUsar">R$ ${R(cx.podeUsar)}</div><div class="lb">depois das provisões e do que fica guardado</div></div>`;
+      h += `<div class="card"><div class="linha"><span>Saldo real hoje</span><span class="num">${R(cx.saldo)}</span></div><div class="linha"><span>(−) Débitos provisionados</span><span class="num neg">${R(cx.debitos)}</span></div><div class="linha"><span>(+) Créditos provisionados</span><span class="num ok">${R(cx.creditos)}</span></div><div class="linha tot"><span>Disponível após provisões</span><span class="num">${R(cx.disponivel)}</span></div><div class="linha"><span>(−) Guardar para ${esc(nomeMes(L.somaMes(mes, 1)).split(' ')[0])}</span><span class="num wr">${R(cx.guardar)}</span></div><div class="linha tot"><span>Pode usar no mês</span><span class="num">${R(cx.podeUsar)}</span></div></div>`;
+    }
+    h += `<div class="card"><div class="lb">Limite do dia a dia · ainda pode gastar</div><div class="big ${s.disponivel < 0 ? 'neg' : ''}" id="limiteMes">R$ ${R(s.disponivel)}</div><div class="lb">livre do mês: ${R(s.livre)}${cfg.soConta ? ' · só PIX, débito e dinheiro' : ''}</div></div><div class="card">`;
     for (const [k, nome] of env) {
       const pct = s.env[k] > 0 ? Math.min(100, Math.round(s.gasto[k] / s.env[k] * 100)) : 100;
       h += `<div class="linha" style="border:0;padding-bottom:2px"><span>${nome}</span><span class="num ${s.estourado[k] ? 'neg' : ''}">${R(s.gasto[k])} / ${R(s.env[k])}</span></div><div class="bar"><i class="${s.estourado[k] ? 'x' : ''}" style="width:${pct}%"></i></div>`;
@@ -91,26 +98,46 @@
   }
 
   // ---------- Movimentacoes ----------
+  // Filtros: Tudo (conta e cartao), Conta (saldo, registros, extrato, provisoes), Cartao (fatura do 1760 que vence no mes).
   function telaMovimentos() {
     const f = filtroMov, pill = (v, n) => `<button class="pill ${f === v ? 'on' : ''}" data-filtro="${v}">${n}</button>`;
-    let h = `<div class="pills">${pill('tudo', 'Tudo')}${pill('itau', 'Itaú')}${pill('bradesco', 'Bradesco')}${pill('1760', '1760')}${pill('pix', 'PIX')}${pill('debito', 'Débito')}${pill('credito', 'Crédito')}${pill('dinheiro', 'Dinheiro')}${pill('auto', 'Automáticos')}</div>`;
-    const itens = [];
-    for (const p of L.pesos(estado.lancamentos)) {
-      if (p.mes !== mes) continue;
-      const l = estado.lancamentos.find(x => x.id === p.id);
-      itens.push({ id: l.id, data: l.data, nome: l.descricao + (p.de > 1 ? ` ${p.parcela}/${p.de}` : ''), sub: `${NOME_TIPO[l.tipo]} ${l.cartao || NOME_CONTA[l.conta] || ''} · ${L.NOME_CAT[l.categoria]}`, valor: p.valor, tipo: l.tipo, conta: l.conta, cartao: l.cartao, auto: false });
-    }
-    for (const l of estado.lancamentos.filter(x => x.origem === 'historico' && L.mesDe(x.data) === mes)) {
-      itens.push({ id: l.id, data: l.data, nome: l.descricao, sub: `Histórico · ${L.NOME_CAT[l.categoria] || l.categoria}${l.conta ? ' · ' + (NOME_CONTA[l.conta] || l.conta) : ''}`, valor: l.valorCent, credito: l.natureza === 'C', conta: l.conta, auto: false, hist: true });
-    }
+    let h = `<div class="pills">${pill('tudo', 'Tudo')}${pill('conta', 'Conta')}${pill('cartao', 'Cartão')}</div>`;
     const cfg = estado.config[mes];
-    for (const a of (cfg && cfg.automaticos) || []) itens.push({ nome: a.desc, sub: `Automático · ${L.NOME_CAT[a.cat || a.grupo] || a.grupo}${a.noTeto ? '' : ', fora do teto'}${a.status === 'previa' ? ' · prévia, a confirmar' : ''}`, valor: L.cent(a.valor), auto: true, previa: a.status === 'previa', data: mes + '-00' });
-    const ok = i => f === 'tudo' || (f === 'auto' ? i.auto : f === '1760' ? i.cartao === '1760' : ['itau', 'bradesco'].includes(f) ? i.conta === f : i.tipo === f);
-    const lista = itens.filter(ok).sort((a, b) => b.data.localeCompare(a.data));
-    if (!lista.length) return h + `<div class="card vazio">Nada em ${esc(nomeMes(mes))} com esse filtro.</div>`;
-    const porTipo = {}; itens.filter(i => i.tipo && !i.auto).forEach(i => { porTipo[i.tipo] = (porTipo[i.tipo] || 0) + i.valor; });
-    h += '<div class="card">' + lista.map(i => `<div class="mov" ${i.auto || i.hist ? '' : `data-editar="${esc(i.id)}" role="button" tabindex="0"`}><span>${esc(i.nome)}<small>${esc(i.sub)}</small></span><span class="num ${i.credito ? 'ok' : i.previa ? 'wr' : 'neg'}">${i.credito ? '+' : '-'}${R(i.valor)}</span></div>`).join('') + '</div>';
-    if (Object.keys(porTipo).length) h += `<div class="card"><div class="lb">Por tipo no mês (seus registros)</div>${Object.entries(porTipo).map(([k, v]) => `<div class="linha"><span>${NOME_TIPO[k]}</span><span class="num">${R(v)}</span></div>`).join('')}</div>`;
+    const linha = (nome, sub, valor, cls, id) => `<div class="mov" ${id ? `data-editar="${esc(id)}" role="button" tabindex="0"` : ''}><span>${esc(nome)}${sub ? `<small>${esc(sub)}</small>` : ''}</span><span class="num ${cls}">${valor}</span></div>`;
+    const dm = d => d.slice(8, 10) + '/' + d.slice(5, 7);
+    // Conta
+    const conta = [];
+    for (const l of estado.lancamentos) {
+      if (l.origem === 'historico') { if (l.tipo_doc === 'extrato' && L.mesDe(l.data) === mes) conta.push({ d: l.data, h: linha(`${dm(l.data)} ${l.descricao}`, `Extrato · ${L.NOME_CAT[l.categoria] || l.categoria} · ${NOME_CONTA[l.conta] || l.conta || ''}`, `${l.natureza === 'C' ? '+' : '−'}${R(l.valorCent)}`, l.natureza === 'C' ? 'ok' : 'neg') }); continue; }
+      if (l.tipo === 'credito' || L.mesDe(l.data) !== mes) continue;
+      conta.push({ d: l.data, h: linha(`${dm(l.data)} ${l.descricao}`, `${NOME_TIPO[l.tipo]} ${NOME_CONTA[l.conta] || ''} · ${L.NOME_CAT[l.categoria]}`, `−${R(l.valorCent)}`, 'neg', l.id) });
+    }
+    if (estado.saldo && L.mesDe(estado.saldo.data) === mes) conta.push({ d: estado.saldo.data, h: linha(`${dm(estado.saldo.data)} Saldo do extrato`, '', R(L.cent(estado.saldo.valor)), '') });
+    conta.sort((a, b) => b.d.localeCompare(a.d));
+    const prov = ((cfg && cfg.provisoes) || []).slice().sort((a, b) => a.data.localeCompare(b.data));
+    const provHtml = prov.length ? `<div class="grupo">Provisões (a cobrar; não mudam o saldo)</div><div class="card">${prov.map(p => linha(`${dm(p.data)} ${p.desc}`, NOME_CONTA[p.conta] || '', `${p.tipo === 'C' ? '+' : '−'}${R(L.cent(p.valor))}`, 'wr')).join('')}</div>` : '';
+    // Cartao
+    const fat = L.fatura(mes, cfg, estado.lancamentos);
+    const histCartao = estado.lancamentos.filter(l => l.origem === 'historico' && l.tipo_doc === 'fatura' && L.mesDe(l.data) === mes);
+    const prox = L.fatura(L.somaMes(mes, 1), estado.config[L.somaMes(mes, 1)], estado.lancamentos);
+    const cartaoHtml = () => {
+      let c = `<div class="card"><div class="lb">Cartão 1760 · fatura que vence em ${esc(nomeMes(mes))} · fecha dia 28</div><div class="big" id="faturaTotal">R$ ${R(fat.total)}</div><div class="lb">registrado + identificado nas faturas</div></div>`;
+      c += `<div class="grupo">Você registrou</div><div class="card">${fat.registrados.length ? fat.registrados.map(p => { const l = estado.lancamentos.find(x => x.id === p.id); return linha(`${dm(l.data)} ${l.descricao}${p.de > 1 ? ` ${p.parcela}/${p.de}` : ''}`, L.NOME_CAT[l.categoria], `−${R(p.valor)}`, 'neg', l.id); }).join('') : '<div class="lb">Nada registrado para esta fatura.</div>'}</div>`;
+      if (fat.identificados.length || fat.aIdentificar.length) c += `<div class="grupo">Identificado nas faturas</div><div class="card">${fat.identificados.map(a => linha(a.desc, L.NOME_CAT[a.cat || a.grupo] || a.grupo, `−${R(L.cent(a.valor))}`, 'neg')).join('')}${fat.aIdentificar.length ? linha('Assinaturas', 'cartão a identificar no próximo fechamento', 'a identificar', 'wr') : ''}</div>`;
+      if (histCartao.length) c += `<div class="grupo">Histórico das faturas</div><div class="card">${histCartao.sort((a, b) => b.data.localeCompare(a.data)).map(l => linha(`${dm(l.data)} ${l.descricao}`, `Fatura ${l.cartao || ''} · ${L.NOME_CAT[l.categoria] || l.categoria}`, `${l.natureza === 'C' ? '+' : '−'}${R(l.valorCent)}`, l.natureza === 'C' ? 'ok' : 'neg')).join('')}</div>`;
+      c += `<div class="card"><div class="lb">Próxima fatura (${esc(nomeMes(L.somaMes(mes, 1)))})</div>R$ <span id="faturaProx">${R(prox.total)}</span></div>`;
+      return c;
+    };
+    const sr = estado.saldo ? L.saldoReal(estado.saldo, estado.lancamentos, hoje()) : null;
+    const contaHtml = (titulo) => `${titulo}<div class="card">${conta.length ? conta.map(x => x.h).join('') : '<div class="lb">Nada na conta neste mês.</div>'}</div>${provHtml}`;
+    if (f === 'conta') h += (sr !== null && mes === L.mesDe(hoje()) ? `<div class="card"><div class="lb">Saldo real hoje</div><div class="big">R$ ${R(sr)}</div></div>` : '') + contaHtml('');
+    else if (f === 'cartao') h += cartaoHtml();
+    else {
+      h += contaHtml(`<div class="grupo">Conta${sr !== null && mes === L.mesDe(hoje()) ? ' · saldo ' + R(sr) : ''}</div>`);
+      h += `<div class="grupo">Cartão 1760 · fatura de ${esc(nomeMes(mes))}</div><div class="card">${fat.registrados.length ? fat.registrados.map(p => { const l = estado.lancamentos.find(x => x.id === p.id); return linha(`${dm(l.data)} ${l.descricao}${p.de > 1 ? ` ${p.parcela}/${p.de}` : ''}`, `Crédito · ${L.NOME_CAT[l.categoria]}`, `−${R(p.valor)}`, 'neg', l.id); }).join('') : '<div class="lb">Nada registrado para esta fatura.</div>'}</div>`;
+      const porTipo = {}; L.pesos(estado.lancamentos).filter(p => p.mes === mes || (p.tipo !== 'credito' && L.mesDe(p.data) === mes)).forEach(p => { if (p.mes === mes) porTipo[p.tipo] = (porTipo[p.tipo] || 0) + p.valor; });
+      if (Object.keys(porTipo).length) h += `<div class="card"><div class="lb">Por tipo (seus registros)</div>${Object.entries(porTipo).map(([k, v]) => `<div class="linha"><span>${NOME_TIPO[k]}</span><span class="num">${R(v)}</span></div>`).join('')}</div>`;
+    }
     return h;
   }
 
@@ -155,14 +182,16 @@
     } else if (aba === 'evolucao') {
       const cats = [['total', 'Total'], ['alimentacao', 'Alimentação'], ['transporte', 'Transporte'], ['diversos', 'Diversos'], ['saude', 'Saúde'], ['educacao', 'Educação']];
       h += `<div class="pills">${cats.map(([v, n]) => `<button class="pill ${filtroEvo === v ? 'on' : ''}" data-evo="${v}">${n}</button>`).join('')}</div>`;
-      const ms = []; for (let i = -11; i <= 0; i++) ms.push(L.somaMes(mes, i));
-      const dados = ms.map(m => ({ m, ...gastoMes(m, filtroEvo) }));
+      const ms = []; for (let i = -6; i <= 5; i++) ms.push(L.somaMes(mes, i));
+      const atual = L.mesDe(hoje());
+      const dados = ms.map(m => ({ m, futuro: m > atual, ...gastoMes(m, filtroEvo) }));
       const max = Math.max(1, ...dados.map(d => d.v), filtroEvo === 'total' ? 400000 : 0);
       const W = 320, H = 180, bw = W / 12;
-      const barras = dados.map((d, i) => { const hh = d.v / max * (H - 30); return `<rect x="${i * bw + 3}" y="${H - 20 - hh}" width="${bw - 6}" height="${hh}" rx="2" fill="${d.plano ? 'var(--ink)' : '#8a847a'}"><title>${esc(nomeMes(d.m))}: ${R(d.v)}</title></rect><text x="${i * bw + bw / 2}" y="${H - 6}" text-anchor="middle">${MESES[Number(d.m.slice(5, 7)) - 1].slice(0, 3)}</text>`; }).join('');
+      const barras = dados.map((d, i) => { const hh = d.v / max * (H - 30); return `<rect x="${i * bw + 3}" y="${H - 20 - hh}" width="${bw - 6}" height="${hh}" rx="2" fill="${d.futuro ? 'url(#listra)' : d.plano ? 'var(--ink)' : '#8a847a'}" ${d.futuro ? 'stroke="#8a847a" stroke-width="0.6" data-futuro="1"' : ''}><title>${esc(nomeMes(d.m))}${d.futuro ? ' (estimado)' : ''}: ${R(d.v)}</title></rect><text x="${i * bw + bw / 2}" y="${H - 6}" text-anchor="middle">${MESES[Number(d.m.slice(5, 7)) - 1].slice(0, 3)}</text>`; }).join('');
       const linha = filtroEvo === 'total' ? `<line x1="0" x2="${W}" y1="${H - 20 - 400000 / max * (H - 30)}" y2="${H - 20 - 400000 / max * (H - 30)}" stroke="#c8371e" stroke-dasharray="4 3"/>` : '';
-      const comPlano = dados.filter(d => d.plano && d.v && !(estado.config[d.m] || {}).soConta);
-      h += `<div class="card"><svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Gasto mês a mês">${barras}${linha}</svg><div class="lb">${filtroEvo === 'total' ? 'Linha vermelha: teto de 4.000. ' : ''}Cinza: antes do plano. Preto: com o plano.</div>`;
+      const comPlano = dados.filter(d => d.plano && !d.futuro && d.v && !(estado.config[d.m] || {}).soConta);
+      h += `<div class="card"><svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Gasto mês a mês"><defs><pattern id="listra" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="2" height="4" fill="#8a847a"/></pattern></defs>${barras}${linha}</svg><div class="lb">${filtroEvo === 'total' ? 'Linha vermelha: teto de 4.000. ' : ''}Cinza: antes do plano · preto: realizado · listrado: futuro estimado (assinaturas e parcelas já contratadas).</div>`;
+      const prox = dados.find(d => d.futuro); if (prox) h += `<div class="linha"><span>${esc(nomeMes(prox.m).replace(/^./, c => c.toUpperCase()))} (estimado)</span><span class="num" id="estimadoProx">${R(prox.v)}</span></div>`;
       if (comPlano.length) { const mx = comPlano.reduce((a, b) => b.v > a.v ? b : a), mn = comPlano.reduce((a, b) => b.v < a.v ? b : a); h += `<div class="linha"><span>Maior mês</span><span class="num">${esc(nomeMes(mx.m))}: ${R(mx.v)}</span></div><div class="linha"><span>Menor mês</span><span class="num">${esc(nomeMes(mn.m))}: ${R(mn.v)}</span></div>`; }
       h += '</div>';
     } else {
@@ -225,6 +254,7 @@
   const TELAS = { inicio: telaInicio, registrar: telaRegistrar, movimentos: telaMovimentos, graficos: telaGraficos, conferencia: telaConferencia, checklist: telaChecklist };
   function desenhar(extra) {
     $('#tituloMes').textContent = tela === 'registrar' || tela === 'conferencia' || tela === 'checklist' ? ({ registrar: 'Registrar', conferencia: 'Conferência', checklist: 'Checklist' })[tela] : nomeMes(mes).replace(/^./, c => c.toUpperCase());
+    if (tela === 'movimentos' && filtroMov === 'cartao') $('#tituloMes').textContent = 'Fatura de ' + nomeMes(mes);
     const comMes = ['inicio', 'movimentos', 'graficos'].includes(tela);
     $('#mesAnt').style.visibility = $('#mesProx').style.visibility = comMes ? 'visible' : 'hidden';
     $('#tela').innerHTML = TELAS[tela](extra);

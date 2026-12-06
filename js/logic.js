@@ -93,6 +93,41 @@
     return { mes, teto: cent(cfg.teto), livre, env, gasto, porCat, totalGasto, disponivel: livre - totalGasto, comprometidoProx, estourado };
   }
 
+
+  // ---------- Caixa (saldo real e provisoes) ----------
+  // Saldo real = saldo do ultimo extrato menos PIX, debito e dinheiro registrados depois da data do extrato (ate hoje).
+  // Credito nao mexe no saldo: sai na fatura. Provisoes nao mudam o saldo.
+  function saldoReal(saldo, lancs, hojeISO) {
+    if (!saldo) return null;
+    let v = cent(saldo.valor);
+    for (const l of lancs) {
+      if (l.origem === 'historico' || l.tipo === 'credito' || !CATEGORIAS.includes(l.categoria)) continue;
+      if (l.data > saldo.data && l.data <= hojeISO) v -= l.valorCent;
+    }
+    return v;
+  }
+
+  // Resumo do mes: saldo real, provisoes a cobrar, disponivel, reserva e quanto pode usar.
+  function resumoCaixa(saldoCent, cfg) {
+    const prov = (cfg && cfg.provisoes) || [];
+    const debitos = prov.filter(p => p.tipo === 'D').reduce((s, p) => s + cent(p.valor), 0);
+    const creditos = prov.filter(p => p.tipo === 'C').reduce((s, p) => s + cent(p.valor), 0);
+    const disponivel = saldoCent - debitos + creditos;
+    const guardar = cent((cfg && cfg.guardar) || 0);
+    return { saldo: saldoCent, debitos, creditos, disponivel, guardar, podeUsar: disponivel - guardar };
+  }
+
+  // Fatura do cartao 1760 que vence no mes: compras registradas + itens identificados nas faturas.
+  function fatura(mes, cfg, lancs) {
+    const registrados = pesos(lancs).filter(p => p.tipo === 'credito' && p.mes === mes);
+    const auto = (cfg && cfg.automaticos) || [];
+    const identificados = auto.filter(a => a.cartao === '1760');
+    const aIdentificar = auto.filter(a => a.grupo === 'assinaturas' && !a.cartao);
+    const totReg = registrados.reduce((s, p) => s + p.valor, 0);
+    const totId = identificados.reduce((s, a) => s + cent(a.valor), 0);
+    return { registrados, identificados, aIdentificar, totalRegistrado: totReg, totalIdentificado: totId, total: totReg + totId };
+  }
+
   // ---------- Arquivos ----------
   function exportar(estado, mes, agora) {
     return { tipo: 'exportacao', versao: VERSAO_ARQUIVO, mes: mes || null, exportado_em: agora,
@@ -109,7 +144,7 @@
   // Aplica um arquivo ao estado. Nunca apaga lancamentos que o arquivo nao cita.
   function aplicar(estado, arq) {
     const novo = { lancamentos: [...estado.lancamentos], config: { ...(estado.config || {}) }, checklist: [...(estado.checklist || [])],
-      dividas: estado.dividas || [], conferencia: estado.conferencia || null, fixos: { ...(estado.fixos || {}) } };
+      dividas: estado.dividas || [], conferencia: estado.conferencia || null, fixos: { ...(estado.fixos || {}) }, saldo: estado.saldo || null };
     const idx = new Map(novo.lancamentos.map((l, i) => [l.id, i]));
     const upsert = l => { if (idx.has(l.id)) novo.lancamentos[idx.get(l.id)] = l; else { idx.set(l.id, novo.lancamentos.length); novo.lancamentos.push(l); } };
     if (arq.tipo === 'exportacao') {
@@ -121,6 +156,7 @@
     Object.assign(novo.config, arq.meses || {});
     Object.assign(novo.fixos, arq.fixos || {});
     if (arq.dividas) novo.dividas = arq.dividas;
+    if (arq.saldo) novo.saldo = arq.saldo;
     if (arq.conferencia) novo.conferencia = arq.conferencia;
     (arq.historico || []).forEach(upsert);
     for (const c of arq.correcoes || []) {
@@ -142,6 +178,6 @@
   const avisoExportar = hojeISO => Number(hojeISO.slice(8, 10)) <= 5;
 
   const api = { VERSAO_ARQUIVO, DIA_FECHAMENTO, CATEGORIAS, NOME_CAT, ENVELOPE, TIPOS, cent, reais, mesDe, somaMes, mesTeto, validar, pesos,
-    livreDoMes, envelopes, situacao, exportar, lerArquivo, aplicar, resumo, avisoExportar };
+    livreDoMes, envelopes, situacao, saldoReal, resumoCaixa, fatura, exportar, lerArquivo, aplicar, resumo, avisoExportar };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Logic = api;
 })(typeof self !== 'undefined' ? self : this);

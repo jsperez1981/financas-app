@@ -1,4 +1,4 @@
-// Testes das regras. Rodar: node --test tests/
+// Testes das regras. Rodar: node --test tests/logic.test.js
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const L = require('../js/logic.js');
@@ -127,4 +127,43 @@ test('Aviso de exportar entre 01 e 05', () => {
   assert.equal(L.avisoExportar('2027-02-01'), true);
   assert.equal(L.avisoExportar('2027-02-05'), true);
   assert.equal(L.avisoExportar('2027-02-06'), false);
+});
+
+test('V6. Saldo real: extrato menos PIX, debito e dinheiro registrados depois do extrato; credito nao mexe', () => {
+  const saldo = { data: '2027-03-05', valor: 5000.00 };
+  const lancs = [
+    lanc({ tipo: 'pix', data: '2027-03-04', valor: 10, categoria: 'alimentacao', descricao: 'Antes do extrato' }),
+    lanc({ tipo: 'pix', data: '2027-03-07', valor: 20, categoria: 'alimentacao', descricao: 'Padaria' }),
+    lanc({ tipo: 'dinheiro', data: '2027-03-08', valor: 50, categoria: 'diversos', descricao: 'Saque' }),
+    lanc({ tipo: 'credito', cartao: '1760', data: '2027-03-08', valor: 100, categoria: 'diversos', descricao: 'Cartao' }),
+    lanc({ tipo: 'debito', data: '2027-03-20', valor: 30, categoria: 'transporte', descricao: 'Futuro' })];
+  assert.equal(L.saldoReal(saldo, lancs, '2027-03-10'), 500000 - 2000 - 5000);
+  assert.equal(L.saldoReal(null, lancs, '2027-03-10'), null);
+});
+
+test('V6. Caixa: disponivel = saldo - debitos provisionados + creditos provisionados; pode usar = disponivel - guardar', () => {
+  const cfgM = { provisoes: [{ data: '2027-03-10', desc: 'Conta', valor: 300, tipo: 'D' }, { data: '2027-03-20', desc: 'Bonus', valor: 1000, tipo: 'C' }, { data: '2027-03-21', desc: 'Parcela', valor: 200.01, tipo: 'D' }], guardar: 2500 };
+  assert.deepEqual(L.resumoCaixa(500000, cfgM), { saldo: 500000, debitos: 50001, creditos: 100000, disponivel: 549999, guardar: 250000, podeUsar: 299999 });
+  assert.deepEqual(L.resumoCaixa(100000, {}), { saldo: 100000, debitos: 0, creditos: 0, disponivel: 100000, guardar: 0, podeUsar: 100000 });
+});
+
+test('V6. Fatura do 1760: registradas do mes da fatura + identificadas do 1760; outros cartoes ficam fora', () => {
+  const cfgM = { automaticos: [{ grupo: 'diversos', desc: 'Parcela A', valor: 100, noTeto: true, cartao: '1760' }, { grupo: 'diversos', desc: 'Parcela B', valor: 70, noTeto: true, cartao: '4857' },
+    { grupo: 'moradia', desc: 'Aluguel no cartao', valor: 300, noTeto: false, cartao: '1760' }, { grupo: 'assinaturas', desc: 'Streaming', valor: 40, noTeto: true }] };
+  const lancs = [lanc({ tipo: 'credito', cartao: '1760', data: '2027-02-10', valor: 89.9, parcelas: 3, categoria: 'diversos', descricao: 'Tenis' }),
+    lanc({ tipo: 'pix', data: '2027-02-10', valor: 15, categoria: 'alimentacao', descricao: 'Pix' })];
+  const f = L.fatura('2027-03', cfgM, lancs);
+  assert.equal(f.totalRegistrado, 8990);
+  assert.equal(f.totalIdentificado, 40000);
+  assert.equal(f.total, 48990);
+  assert.equal(f.aIdentificar.length, 1);
+});
+
+test('V6. Importar atualizacao com saldo grava o saldo e mantem os lancamentos', () => {
+  const l = lanc({ tipo: 'pix', data: '2027-03-07', valor: 20, categoria: 'alimentacao', descricao: 'Padaria' });
+  const r = L.aplicar({ lancamentos: [l] }, { tipo: 'atualizacao', versao: 1, saldo: { data: '2027-03-05', valor: 5000 } });
+  assert.deepEqual(r.saldo, { data: '2027-03-05', valor: 5000 });
+  assert.equal(r.lancamentos.length, 1);
+  const r2 = L.aplicar(r, { tipo: 'atualizacao', versao: 1 });
+  assert.deepEqual(r2.saldo, { data: '2027-03-05', valor: 5000 });
 });
