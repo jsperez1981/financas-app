@@ -143,8 +143,9 @@ test('V6. Saldo real: extrato menos PIX, debito e dinheiro registrados depois do
 
 test('V6. Caixa: disponivel = saldo - debitos provisionados + creditos provisionados; pode usar = disponivel - guardar', () => {
   const cfgM = { provisoes: [{ data: '2027-03-10', desc: 'Conta', valor: 300, tipo: 'D' }, { data: '2027-03-20', desc: 'Bonus', valor: 1000, tipo: 'C' }, { data: '2027-03-21', desc: 'Parcela', valor: 200.01, tipo: 'D' }], guardar: 2500 };
-  assert.deepEqual(L.resumoCaixa(500000, cfgM), { saldo: 500000, debitos: 50001, creditos: 100000, disponivel: 549999, guardar: 250000, podeUsar: 299999 });
-  assert.deepEqual(L.resumoCaixa(100000, {}), { saldo: 100000, debitos: 0, creditos: 0, disponivel: 100000, guardar: 0, podeUsar: 100000 });
+  const campos = r => ({ saldo: r.saldo, debitos: r.debitos, creditos: r.creditos, disponivel: r.disponivel, guardar: r.guardar, podeUsar: r.podeUsar });
+  assert.deepEqual(campos(L.resumoCaixa(500000, cfgM)), { saldo: 500000, debitos: 50001, creditos: 100000, disponivel: 549999, guardar: 250000, podeUsar: 299999 });
+  assert.deepEqual(campos(L.resumoCaixa(100000, {})), { saldo: 100000, debitos: 0, creditos: 0, disponivel: 100000, guardar: 0, podeUsar: 100000 });
 });
 
 test('V6. Fatura do 1760: registradas do mes da fatura + identificadas do 1760; outros cartoes ficam fora', () => {
@@ -166,4 +167,94 @@ test('V6. Importar atualizacao com saldo grava o saldo e mantem os lancamentos',
   assert.equal(r.lancamentos.length, 1);
   const r2 = L.aplicar(r, { tipo: 'atualizacao', versao: 1 });
   assert.deepEqual(r2.saldo, { data: '2027-03-05', valor: 5000 });
+});
+
+// ---------- Contas emitidas (valores ficticios) ----------
+const cfgAtual = { guardar: 3000, provisoes: [{ id: 'P1', data: '2027-03-10', desc: 'Gás', valor: 30, tipo: 'D', conta: 'itau' }, { id: 'P2', data: '2027-03-15', desc: 'Juros', valor: 100, tipo: 'D', conta: 'itau' }, { id: 'P3', data: '2027-03-20', desc: 'Bonus', valor: 500, tipo: 'C', conta: 'bradesco' }] };
+const cfgProx = { automaticos: [{ grupo: 'moradia', desc: 'Luz', valor: 200.00, noTeto: false }, { grupo: 'moradia', desc: 'Aluguel', valor: 1500, noTeto: false }, { grupo: 'moradia', desc: 'Aluguel de ago parcelado no cartão', valor: 400, noTeto: false, cartao: '1760' }] };
+const conta = (o) => ({ id: 'c' + (++seq), status: 'emitida', descricao: '', ...o, valorCent: L.cent(o.valor) });
+
+test('C0. Sem contas o caixa fica igual ao da V6', () => {
+  const r = L.resumoCaixa(1000000, cfgAtual, [], '2027-03', cfgProx);
+  assert.deepEqual([r.debitos, r.creditos, r.disponivel, r.guardar, r.ajusteProx, r.reserva, r.podeUsar], [13000, 50000, 1037000, 300000, 0, 0, 737000]);
+  assert.equal(L.resumoCaixa(1000000, cfgAtual).podeUsar, 737000);
+});
+
+test('C1. Conta do mes atual sem provisao igual: entra como debito e reduz o pode usar', () => {
+  const r = L.resumoCaixa(1000000, cfgAtual, [conta({ chave: 'luz', valor: 180.50, vencimento: '2027-03-25' })], '2027-03', cfgProx);
+  assert.equal(r.debitos, 13000 + 18050); assert.equal(r.podeUsar, 737000 - 18050);
+});
+
+test('C2. Conta do mes atual substitui a provisao da mesma conta (nao soma)', () => {
+  const r = L.resumoCaixa(1000000, cfgAtual, [conta({ chave: 'gas', valor: 45, vencimento: '2027-03-12' })], '2027-03', cfgProx);
+  assert.equal(r.debitos, 10000 + 4500); assert.equal(r.substituidas.length, 1); assert.equal(r.podeUsar, 737000 + 3000 - 4500);
+});
+
+test('C3. Mes seguinte: ajusta o guardar pela diferenca contra a estimativa (abaixo e acima)', () => {
+  const abaixo = L.resumoCaixa(1000000, cfgAtual, [conta({ chave: 'luz', valor: 180.11, vencimento: '2027-04-04' })], '2027-03', cfgProx);
+  assert.equal(abaixo.ajusteProx, 1989); assert.equal(abaixo.podeUsar, 737000 + 1989);
+  const acima = L.resumoCaixa(1000000, cfgAtual, [conta({ chave: 'aluguel', valor: 1550, vencimento: '2027-04-07' })], '2027-03', cfgProx);
+  assert.equal(acima.ajusteProx, -5000); assert.equal(acima.podeUsar, 737000 - 5000);
+});
+
+test('C4. Mes seguinte sem estimativa (Outra): guarda o valor inteiro', () => {
+  const r = L.resumoCaixa(1000000, cfgAtual, [conta({ chave: 'outra', descricao: 'Boleto', valor: 99.99, vencimento: '2027-04-10' })], '2027-03', cfgProx);
+  assert.equal(r.ajusteProx, -9999); assert.equal(r.podeUsar, 737000 - 9999);
+});
+
+test('C5. Depois do mes seguinte: reserva o valor inteiro desde ja', () => {
+  const r = L.resumoCaixa(1000000, cfgAtual, [conta({ chave: 'outra', descricao: 'Boleto', valor: 500, vencimento: '2027-05-10' }), conta({ chave: 'luz', valor: 210, vencimento: '2027-06-04' })], '2027-03', cfgProx);
+  assert.equal(r.reserva, 71000); assert.equal(r.ajusteProx, 0); assert.equal(r.podeUsar, 737000 - 71000);
+});
+
+test('C6. Conta paga nao entra em nada', () => {
+  const r = L.resumoCaixa(1000000, cfgAtual, [conta({ chave: 'luz', valor: 180, vencimento: '2027-03-25', status: 'paga' }), conta({ chave: 'luz', valor: 180, vencimento: '2027-04-04', status: 'paga' })], '2027-03', cfgProx);
+  assert.equal(r.podeUsar, 737000);
+});
+
+test('C7. Contas nao entram no teto do dia a dia', () => {
+  const s1 = L.situacao('2027-03', cfg(2000.01), []);
+  const r = L.resumoCaixa(1000000, cfgAtual, [conta({ chave: 'luz', valor: 180, vencimento: '2027-03-25' })], '2027-03', cfgProx);
+  assert.ok(r.contasMes > 0); assert.deepEqual(L.situacao('2027-03', cfg(2000.01), []), s1);
+});
+
+test('C8. Validacao da conta emitida', () => {
+  const ok = { chave: 'luz', valorCent: 100, vencimento: '2027-04-04' };
+  assert.deepEqual(L.validarConta(ok, '2027-03-08'), []);
+  assert.ok(L.validarConta({ ...ok, chave: '' }, '2027-03-08').includes('Escolha a conta.'));
+  assert.ok(L.validarConta({ ...ok, chave: 'outra' }, '2027-03-08').includes('Escreva a descrição.'));
+  assert.ok(L.validarConta({ ...ok, valorCent: 0 }, '2027-03-08').includes('Informe um valor maior que zero.'));
+  assert.ok(L.validarConta({ ...ok, vencimento: '' }, '2027-03-08').includes('Informe o vencimento.'));
+  assert.ok(L.validarConta({ ...ok, vencimento: '2027-02-28' }, '2027-03-08').includes('Vencimento em mês que já passou.'));
+});
+
+test('C9. Exportar e importar levam as contas; atualizacao nunca apaga conta e so o Claude marca paga', () => {
+  const c = conta({ chave: 'luz', valor: 180, vencimento: '2027-04-04' });
+  const arq = JSON.parse(JSON.stringify(L.exportar({ lancamentos: [], checklist: [], contas: [c] }, '2027-03', 'x')));
+  const limpo = L.aplicar({ lancamentos: [] }, L.lerArquivo(JSON.stringify(arq)));
+  assert.equal(limpo.contas.length, 1);
+  const r = L.aplicar(limpo, { tipo: 'atualizacao', versao: 1 });
+  assert.equal(r.contas.length, 1); assert.equal(r.contas[0].status, 'emitida');
+  const r2 = L.aplicar(r, { tipo: 'atualizacao', versao: 1, contas_pagas: [{ id: c.id, data: '2027-04-04' }] });
+  assert.equal(r2.contas[0].status, 'paga'); assert.equal(r.contas[0].status, 'emitida');
+});
+
+test('C10. Editar e apagar recalculam', () => {
+  const c = conta({ chave: 'luz', valor: 180.11, vencimento: '2027-04-04' });
+  assert.equal(L.resumoCaixa(1000000, cfgAtual, [{ ...c, valorCent: 21000 }], '2027-03', cfgProx).ajusteProx, -1000);
+  assert.equal(L.resumoCaixa(1000000, cfgAtual, [], '2027-03', cfgProx).ajusteProx, 0);
+});
+
+test('C11. Estimativas pendentes: so contas fixas fora do cartao e sem conta emitida', () => {
+  const e = L.estimativas('2027-04', cfgProx, [conta({ chave: 'luz', valor: 180, vencimento: '2027-04-04' })]);
+  assert.deepEqual(e.map(x => [x.chave, x.valor, x.base]), [['aluguel', 150000, 'último valor']]);
+  assert.equal(L.estimativas('2027-04', cfgProx, []).find(x => x.chave === 'luz').base, 'média 6 meses');
+});
+
+test('C12. Chave da conta: campo novo `chave` ou pelo nome (moradia fora do cartao, provisao de debito)', () => {
+  assert.equal(L.chaveDe({ grupo: 'moradia', desc: 'Internet/TV (com celular)' }), 'internet');
+  assert.equal(L.chaveDe({ grupo: 'moradia', desc: 'Condomínio parcelado no cartão', cartao: '1760' }), null);
+  assert.equal(L.chaveDe({ grupo: 'seguros', desc: 'Luz' }), null);
+  assert.equal(L.chaveDe({ tipo: 'C', desc: 'Gás' }, true), null);
+  assert.equal(L.chaveDe({ chave: 'luz', grupo: 'x', desc: 'qualquer' }), 'luz');
 });

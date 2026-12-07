@@ -107,14 +107,66 @@
     return v;
   }
 
+  // ---------- Contas emitidas (so a pagar; sempre pela conta Itau) ----------
+  const CONTAS = ['luz', 'gas', 'aluguel', 'condominio', 'internet', 'outra'];
+  const NOME_CONTA_FIXA = { luz: 'Luz', gas: 'Gás', aluguel: 'Aluguel', condominio: 'Condomínio', internet: 'Internet/TV', outra: 'Outra' };
+  const semAcento = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+  // Chave da conta fixa de uma estimativa (automatico) ou provisao: campo `chave` (arquivo novo) ou pelo nome
+  // (arquivo antigo): so automatico de moradia fora do cartao, ou provisao de debito.
+  function chaveDe(x, ehProvisao) {
+    if (!x) return null;
+    if (x.chave) return CONTAS.includes(x.chave) && x.chave !== 'outra' ? x.chave : null;
+    if (ehProvisao ? x.tipo !== 'D' : (x.grupo !== 'moradia' || x.cartao)) return null;
+    const d = semAcento(x.desc);
+    return ['luz', 'gas', 'aluguel', 'condominio', 'internet'].find(k => d.startsWith(k)) || null;
+  }
+  const baseDe = x => x.base === 'media6' ? 'média 6 meses' : x.base === 'ultimo' ? 'último valor' : (['luz', 'gas'].includes(chaveDe(x)) ? 'média 6 meses' : 'último valor');
+  const ativas = contas => (contas || []).filter(c => c.status !== 'paga');
+
+  function validarConta(c, hojeISO) {
+    const e = [];
+    if (!CONTAS.includes(c.chave)) e.push('Escolha a conta.');
+    if (c.chave === 'outra' && !(c.descricao || '').trim()) e.push('Escreva a descrição.');
+    if (!(c.valorCent > 0)) e.push('Informe um valor maior que zero.');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(c.vencimento || '')) e.push('Informe o vencimento.');
+    else if (hojeISO && mesDe(c.vencimento) < mesDe(hojeISO)) e.push('Vencimento em mês que já passou.');
+    return e;
+  }
+
+  // Estimativas do mes (contas fixas do plano) que ainda nao tem conta emitida registrada.
+  function estimativas(mes, cfgMes, contas) {
+    const comConta = new Set(ativas(contas).filter(c => mesDe(c.vencimento) === mes).map(c => c.chave));
+    return ((cfgMes && cfgMes.automaticos) || []).filter(a => chaveDe(a) && !comConta.has(chaveDe(a)))
+      .map(a => ({ chave: chaveDe(a), desc: a.desc, valor: cent(a.valor), base: baseDe(a) }));
+  }
+
   // Resumo do mes: saldo real, provisoes a cobrar, disponivel, reserva e quanto pode usar.
-  function resumoCaixa(saldoCent, cfg) {
+  // Contas emitidas: (1) mes atual ou anterior = debito provisionado, substituindo a provisao da mesma conta;
+  // (2) mes seguinte = ajusta o guardar pela diferenca contra a estimativa (sem estimativa: valor inteiro);
+  // (3) depois do mes seguinte = reserva o valor inteiro desde ja. Conta paga nao entra.
+  function resumoCaixa(saldoCent, cfg, contas, mes, cfgProx) {
     const prov = (cfg && cfg.provisoes) || [];
-    const debitos = prov.filter(p => p.tipo === 'D').reduce((s, p) => s + cent(p.valor), 0);
-    const creditos = prov.filter(p => p.tipo === 'C').reduce((s, p) => s + cent(p.valor), 0);
+    const at = ativas(contas), prox = mes ? somaMes(mes, 1) : null;
+    const doMes = mes ? at.filter(c => mesDe(c.vencimento) <= mes) : [];
+    const chavesMes = new Set(doMes.map(c => c.chave).filter(k => k !== 'outra'));
+    const substituidas = prov.filter(p => { const k = chaveDe(p, true); return k && chavesMes.has(k); });
+    const provAtivas = prov.filter(p => !substituidas.includes(p));
+    const contasMes = doMes.reduce((s, c) => s + c.valorCent, 0);
+    const debitos = provAtivas.filter(p => p.tipo === 'D').reduce((s, p) => s + cent(p.valor), 0) + contasMes;
+    const creditos = provAtivas.filter(p => p.tipo === 'C').reduce((s, p) => s + cent(p.valor), 0);
     const disponivel = saldoCent - debitos + creditos;
     const guardar = cent((cfg && cfg.guardar) || 0);
-    return { saldo: saldoCent, debitos, creditos, disponivel, guardar, podeUsar: disponivel - guardar };
+    const est = {}; ((cfgProx && cfgProx.automaticos) || []).forEach(a => { const k = chaveDe(a); if (k && !(k in est)) est[k] = cent(a.valor); });
+    const detalheProx = []; let ajusteProx = 0;
+    for (const c of (prox ? at.filter(x => mesDe(x.vencimento) === prox) : [])) {
+      const e = c.chave !== 'outra' && (c.chave in est) ? est[c.chave] : null;
+      if (e !== null) delete est[c.chave];
+      ajusteProx += (e === null ? 0 : e) - c.valorCent; detalheProx.push({ conta: c, estimativa: e });
+    }
+    const posteriores = prox ? at.filter(c => mesDe(c.vencimento) > prox) : [];
+    const reserva = posteriores.reduce((s, c) => s + c.valorCent, 0);
+    return { saldo: saldoCent, debitos, creditos, disponivel, guardar, ajusteProx, reserva, contasMes, doMes, substituidas, detalheProx, posteriores,
+      podeUsar: disponivel - guardar + ajusteProx - reserva };
   }
 
   // Fatura do cartao 1760 que vence no mes: compras registradas + itens identificados nas faturas.
@@ -131,7 +183,7 @@
   // ---------- Arquivos ----------
   function exportar(estado, mes, agora) {
     return { tipo: 'exportacao', versao: VERSAO_ARQUIVO, mes: mes || null, exportado_em: agora,
-      lancamentos: estado.lancamentos, checklist: estado.checklist || [] };
+      lancamentos: estado.lancamentos, checklist: estado.checklist || [], contas: estado.contas || [] };
   }
 
   function lerArquivo(texto) {
@@ -144,11 +196,13 @@
   // Aplica um arquivo ao estado. Nunca apaga lancamentos que o arquivo nao cita.
   function aplicar(estado, arq) {
     const novo = { lancamentos: [...estado.lancamentos], config: { ...(estado.config || {}) }, checklist: [...(estado.checklist || [])],
-      dividas: estado.dividas || [], conferencia: estado.conferencia || null, fixos: { ...(estado.fixos || {}) }, saldo: estado.saldo || null };
+      dividas: estado.dividas || [], conferencia: estado.conferencia || null, fixos: { ...(estado.fixos || {}) }, saldo: estado.saldo || null, contas: (estado.contas || []).map(c => ({ ...c })) };
     const idx = new Map(novo.lancamentos.map((l, i) => [l.id, i]));
     const upsert = l => { if (idx.has(l.id)) novo.lancamentos[idx.get(l.id)] = l; else { idx.set(l.id, novo.lancamentos.length); novo.lancamentos.push(l); } };
+    const upsertConta = c => { const i = novo.contas.findIndex(x => x.id === c.id); if (i >= 0) novo.contas[i] = c; else novo.contas.push(c); };
     if (arq.tipo === 'exportacao') {
       (arq.lancamentos || []).forEach(upsert);
+      (arq.contas || []).forEach(upsertConta);
       const ids = new Set(novo.checklist.map(c => c.id));
       (arq.checklist || []).forEach(c => { if (!ids.has(c.id)) novo.checklist.push(c); });
       return novo;
@@ -158,6 +212,8 @@
     if (arq.dividas) novo.dividas = arq.dividas;
     if (arq.saldo) novo.saldo = arq.saldo;
     if (arq.conferencia) novo.conferencia = arq.conferencia;
+    // Contas pagas: so o Claude marca, depois de conferir no extrato. Nunca apaga conta.
+    for (const p of arq.contas_pagas || []) { const c = novo.contas.find(x => x.id === p.id); if (c) Object.assign(c, { status: 'paga', pago_em: p.data || null }); }
     (arq.historico || []).forEach(upsert);
     for (const c of arq.correcoes || []) {
       if (c.acao === 'remover') { const i = novo.lancamentos.findIndex(l => l.id === c.id); if (i >= 0) novo.lancamentos.splice(i, 1); idx.clear(); novo.lancamentos.forEach((l, k) => idx.set(l.id, k)); }
@@ -178,6 +234,6 @@
   const avisoExportar = hojeISO => Number(hojeISO.slice(8, 10)) <= 5;
 
   const api = { VERSAO_ARQUIVO, DIA_FECHAMENTO, CATEGORIAS, NOME_CAT, ENVELOPE, TIPOS, cent, reais, mesDe, somaMes, mesTeto, validar, pesos,
-    livreDoMes, envelopes, situacao, saldoReal, resumoCaixa, fatura, exportar, lerArquivo, aplicar, resumo, avisoExportar };
+    livreDoMes, envelopes, situacao, saldoReal, resumoCaixa, fatura, CONTAS, NOME_CONTA_FIXA, chaveDe, validarConta, estimativas, exportar, lerArquivo, aplicar, resumo, avisoExportar };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Logic = api;
 })(typeof self !== 'undefined' ? self : this);

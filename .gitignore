@@ -4,3 +4,5 @@ tests/resultado_ui.json
 *.json.bak
 tests/ui_test.py
 Telas_do_app_testadas.png
+tests/ui_contas_test.py
+tests/telas_contas/

@@ -11,8 +11,15 @@
   const NOME_TIPO = { pix: 'PIX', debito: 'Débito', credito: 'Crédito', dinheiro: 'Dinheiro' };
   const NOME_CONTA = { itau: 'Itaú', bradesco: 'Bradesco' };
 
-  let estado = { lancamentos: [], config: {}, checklist: [], dividas: [], conferencia: null };
+  let estado = { lancamentos: [], config: {}, checklist: [], dividas: [], conferencia: null, contas: [] };
   let tela = 'inicio', mes = L.mesDe(hoje()), aba = 'categoria', filtroMov = 'tudo', filtroEvo = 'total', editando = null;
+  let modoReg = 'gasto', editandoConta = null;
+  const novaConta = () => ({ chave: '', descricao: '', valor: '', vencimento: '' });
+  let rascC = novaConta();
+  // Situacao para o usuario: paga (so o Claude marca), vencida (passou do dia e ainda nao conferida), vence hoje ou em aberto.
+  const situacaoConta = c => c.status === 'paga' ? 'Paga (conferida no extrato)' : c.vencimento < hoje() ? `Emitida · VENCIDA em ${c.vencimento.slice(8, 10)}/${c.vencimento.slice(5, 7)} (aguardando conferência)` : c.vencimento === hoje() ? 'Emitida · vence hoje' : 'Emitida · em aberto';
+  const nomeConta = c => c.chave === 'outra' ? (c.descricao || 'Outra') : L.NOME_CONTA_FIXA[c.chave];
+  const caixa = m => L.resumoCaixa(L.saldoReal(estado.saldo, estado.lancamentos, hoje()), estado.config[m], estado.contas, m, estado.config[L.somaMes(m, 1)]);
 
   const salvar = () => DB.gravar(estado);
   function toast(msg) {
@@ -26,14 +33,21 @@
     const s = L.situacao(mes, cfg, estado.lancamentos);
     let h = '';
     if (L.avisoExportar(hoje())) h += `<div class="aviso"><b>Dias 01 a 05: hora do fechamento.</b><br>Exporte o mês que fechou e coloque extratos e faturas na pasta.<button class="btn sec" data-acao="exportarMes">Exportar ${esc(nomeMes(L.somaMes(L.mesDe(hoje()), -1)))}</button></div>`;
+    const vencidas = (estado.contas || []).filter(c => c.status !== 'paga' && c.vencimento < hoje()).sort((a, b) => a.vencimento.localeCompare(b.vencimento));
+    if (vencidas.length) h += `<div class="card" id="avisoVencidas" style="border:1.5px solid var(--br)"><div class="neg" style="font-weight:700">${vencidas.length === 1 ? '1 conta vencida' : vencidas.length + ' contas vencidas'} aguardando conferência</div>${vencidas.map(c => `<div class="linha"><span>${esc(nomeConta(c))} · venceu ${c.vencimento.slice(8, 10)}/${c.vencimento.slice(5, 7)}</span><span class="num neg">${R(c.valorCent)}</span></div>`).join('')}<div class="lb">Se já pagou, ela sai quando o Claude conferir no extrato. Se não pagou, pague hoje.</div></div>`;
     if (!s) return h + `<div class="card vazio">Sem teto para ${esc(nomeMes(mes))}.<br>Importe o arquivo de atualização na tela Conferência.</div>`;
     const env = [['alimentacao', 'Alimentação'], ['transporte', 'Transporte'], ['diversos', 'Diversos (inclui Saúde e Educação)']];
     if (mes === L.mesDe(hoje()) && estado.saldo) {
-      const sr = L.saldoReal(estado.saldo, estado.lancamentos, hoje()), cx = L.resumoCaixa(sr, cfg), dif = sr - L.cent(estado.saldo.valor);
-      const dExt = estado.saldo.data.slice(8, 10) + '/' + estado.saldo.data.slice(5, 7);
+      const sr = L.saldoReal(estado.saldo, estado.lancamentos, hoje()), cx = caixa(mes), dif = sr - L.cent(estado.saldo.valor);
+      const dExt = estado.saldo.data.slice(8, 10) + '/' + estado.saldo.data.slice(5, 7), proxNome = nomeMes(L.somaMes(mes, 1)).split(' ')[0];
+      const temAjuste = cx.ajusteProx !== 0 || cx.reserva > 0;
       h += `<div class="card"><div class="lb">Saldo real hoje (Itaú + Bradesco)</div><div class="big ${sr < 0 ? 'neg' : ''}" id="saldoReal">R$ ${R(sr)}</div><div class="lb">Extrato de ${dExt}: ${R(L.cent(estado.saldo.valor))} · seus registros: ${dif <= 0 ? '−' : '+'}${R(Math.abs(dif))}</div></div>`;
       h += `<div class="card"><div class="lb">Pode usar no mês</div><div class="big ${cx.podeUsar < 0 ? 'neg' : ''}" id="podeUsar">R$ ${R(cx.podeUsar)}</div><div class="lb">depois das provisões e do que fica guardado</div></div>`;
-      h += `<div class="card"><div class="linha"><span>Saldo real hoje</span><span class="num">${R(cx.saldo)}</span></div><div class="linha"><span>(−) Débitos provisionados</span><span class="num neg">${R(cx.debitos)}</span></div><div class="linha"><span>(+) Créditos provisionados</span><span class="num ok">${R(cx.creditos)}</span></div><div class="linha tot"><span>Disponível após provisões</span><span class="num">${R(cx.disponivel)}</span></div><div class="linha"><span>(−) Guardar para ${esc(nomeMes(L.somaMes(mes, 1)).split(' ')[0])}</span><span class="num wr">${R(cx.guardar)}</span></div><div class="linha tot"><span>Pode usar no mês</span><span class="num">${R(cx.podeUsar)}</span></div></div>`;
+      const subDeb = cx.contasMes ? `<small class="lb" style="display:block">inclui contas emitidas: ${cx.doMes.map(c => esc(nomeConta(c)) + ' ' + R(c.valorCent)).join(', ')}</small>` : '';
+      h += `<div class="card" id="caixa"><div class="linha"><span>Saldo real hoje</span><span class="num">${R(cx.saldo)}</span></div><div class="linha"><span>(−) Débitos provisionados${subDeb}</span><span class="num neg">${R(cx.debitos)}</span></div><div class="linha"><span>(+) Créditos provisionados</span><span class="num ok">${R(cx.creditos)}</span></div><div class="linha tot"><span>Disponível após provisões</span><span class="num">${R(cx.disponivel)}</span></div><div class="linha"><span>(−) Guardar para ${esc(proxNome)}${temAjuste ? ' (plano)' : ''}</span><span class="num wr">${R(cx.guardar)}</span></div>`;
+      if (cx.ajusteProx !== 0) h += `<div class="linha" id="ajusteProx"><span>${cx.ajusteProx > 0 ? '(+) Contas emitidas abaixo da estimativa' : '(−) Contas emitidas acima da estimativa'}<small class="lb" style="display:block">${cx.detalheProx.map(d => esc(nomeConta(d.conta)) + ': ' + R(d.conta.valorCent) + (d.estimativa === null ? ' sem estimativa' : ' no lugar de ' + R(d.estimativa))).join('; ')}</small></span><span class="num ${cx.ajusteProx > 0 ? 'ok' : 'neg'}">${R(Math.abs(cx.ajusteProx))}</span></div>`;
+      if (cx.reserva > 0) h += `<div class="linha" id="reserva"><span>(−) Contas emitidas de meses seguintes<small class="lb" style="display:block">${cx.posteriores.map(c => esc(nomeConta(c)) + ' de ' + c.vencimento.slice(8, 10) + '/' + c.vencimento.slice(5, 7)).join('; ')}</small></span><span class="num wr">${R(cx.reserva)}</span></div>`;
+      h += `<div class="linha tot"><span>Pode usar no mês</span><span class="num">${R(cx.podeUsar)}</span></div></div>`;
     }
     h += `<div class="card"><div class="lb">Limite do dia a dia · ainda pode gastar</div><div class="big ${s.disponivel < 0 ? 'neg' : ''}" id="limiteMes">R$ ${R(s.disponivel)}</div><div class="lb">livre do mês: ${R(s.livre)}${cfg.soConta ? ' · só PIX, débito e dinheiro' : ''}</div></div><div class="card">`;
     for (const [k, nome] of env) {
@@ -58,6 +72,55 @@
   const novoRascunho = () => ({ parcelado: false, parcelas: 1, valor: '', tipo: '', conta: '', categoria: '', descricao: '', data: hoje() });
   let rasc = novoRascunho();
   function telaRegistrar(erros = []) {
+    const seletor = `<div class="pills" style="margin-top:0"><button type="button" class="pill ${modoReg === 'gasto' ? 'on' : ''}" data-modo="gasto">Gasto do dia a dia</button><button type="button" class="pill ${modoReg === 'conta' ? 'on' : ''}" data-modo="conta">Conta emitida</button></div>`;
+    return seletor + (modoReg === 'conta' ? telaConta(erros) : telaGasto(erros));
+  }
+  function telaConta(erros = []) {
+    const r = rascC, pill = (v, nome) => `<button type="button" class="pill ${r.chave === v ? 'on' : ''}" data-cc="${v}">${nome}</button>`;
+    let h = `<form class="card" id="formConta" novalidate><div class="lb" style="font-weight:700;color:var(--ink)">${editandoConta ? 'Editar conta emitida' : 'Nova conta emitida (a pagar)'}</div>
+      <label>Qual conta</label><div class="pills">${L.CONTAS.map(k => pill(k, L.NOME_CONTA_FIXA[k])).join('')}</div>`;
+    if (r.chave === 'outra') h += `<label for="cDesc">Descrição (só em Outra)</label><input id="cDesc" type="text" maxlength="60" value="${esc(r.descricao)}">`;
+    h += `<label for="cValor">Valor (R$)</label><input id="cValor" inputmode="decimal" placeholder="0,00" value="${esc(r.valor)}">
+      <label for="cVenc">Vencimento</label><input id="cVenc" type="date" value="${esc(r.vencimento)}">`;
+    h += previaConta();
+    h += erros.map(e => `<div class="erro" role="alert">${esc(e)}</div>`).join('');
+    h += `<button class="btn" type="submit">Salvar</button><div class="lb" style="margin-top:8px">Salva como Emitida, paga pela conta Itaú.</div>`;
+    if (editandoConta) h += `<button class="btn perigo" type="button" data-acao="apagarConta">Apagar</button><button class="btn sec" type="button" data-acao="cancelarConta">Cancelar</button>`;
+    return h + '</form>';
+  }
+  function lerConta() {
+    const v = id => { const e = $(id); return e ? e.value : undefined; };
+    if (v('#cDesc') !== undefined) rascC.descricao = v('#cDesc');
+    if (v('#cValor') !== undefined) rascC.valor = v('#cValor');
+    if (v('#cVenc') !== undefined) rascC.vencimento = v('#cVenc');
+  }
+  function montarConta() {
+    const antes = editandoConta ? (estado.contas || []).find(c => c.id === editandoConta) : null;
+    return { id: editandoConta || ('K' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6)), chave: rascC.chave, descricao: rascC.chave === 'outra' ? rascC.descricao.trim() : '',
+      valorCent: valorCent(rascC.valor), vencimento: rascC.vencimento, status: 'emitida', pagaPor: 'itau', criado_em: antes ? antes.criado_em : new Date().toISOString() };
+  }
+  // Mostra o efeito da conta antes de salvar (mesma regra do Inicio).
+  function previaConta() {
+    const c = montarConta(), atual = L.mesDe(hoje());
+    if (!L.CONTAS.includes(c.chave) || !(c.valorCent > 0) || !/^\d{4}-\d{2}-\d{2}$/.test(c.vencimento) || L.mesDe(c.vencimento) < atual) return '';
+    const outras = (estado.contas || []).filter(x => x.id !== c.id), cfgA = estado.config[atual], cfgP = estado.config[L.somaMes(atual, 1)];
+    const sr = estado.saldo ? L.saldoReal(estado.saldo, estado.lancamentos, hoje()) : 0;
+    const sem = L.resumoCaixa(sr, cfgA, outras, atual, cfgP), com = L.resumoCaixa(sr, cfgA, [...outras, c], atual, cfgP), d = com.podeUsar - sem.podeUsar;
+    const mv = L.mesDe(c.vencimento), prox = L.somaMes(atual, 1), lin = (a, b, cls = '') => `<div class="linha"><span>${a}</span><span class="num ${cls}">${b}</span></div>`;
+    const sinal = v => (v > 0 ? '+' : v < 0 ? '−' : '') + R(Math.abs(v)), cor = v => v > 0 ? 'ok' : v < 0 ? 'neg' : '';
+    let h = `<div class="card" id="previaConta" style="background:var(--bg);margin:6px 0 4px"><div class="lb" style="color:var(--ink);font-weight:700">Vence em ${esc(nomeMes(mv))}${mv === atual ? ' (mês atual)' : mv > prox ? ' (depois do mês seguinte)' : ''}</div>`;
+    if (mv <= atual) {
+      const sub = com.substituidas.filter(p => !sem.substituidas.includes(p));
+      if (sub.length) h += lin('Substitui a provisão (estimativa)', R(sub.reduce((s, p) => s + L.cent(p.valor), 0)));
+      h += lin('Entra como débito provisionado', R(c.valorCent), 'neg');
+    } else if (mv === prox) {
+      const dp = com.detalheProx.find(x => x.conta.id === c.id);
+      h += dp.estimativa === null ? lin('Sem estimativa no plano', '-') : lin(`Estimativa que estava no plano (${esc(L.estimativas(prox, cfgP, []).find(e => e.chave === c.chave).base)})`, R(dp.estimativa));
+      h += lin('Valor da conta emitida', R(c.valorCent)) + `<div class="linha tot"><span>Guardar para ${esc(nomeMes(prox).split(' ')[0])}</span><span class="num ${cor(d)}">${sinal(-d)}</span></div>`;
+    } else h += lin('Fica reservado desde já', R(c.valorCent), 'wr');
+    return h + `<div class="linha tot"><span>Pode usar no mês</span><span class="num ${cor(d)}">${sinal(d)}</span></div></div>`;
+  }
+  function telaGasto(erros = []) {
     const r = rasc, pill = (campo, v, nome) => `<button type="button" class="pill ${r[campo] === v ? 'on' : ''}" data-campo="${campo}" data-valor="${v}">${nome}</button>`;
     let h = `<form class="card" id="form" novalidate><div class="lb" style="font-weight:700;color:var(--ink)">${editando ? 'Editar lançamento' : 'Novo gasto'}</div>
       <label>1. É parcelado?</label><div class="pills">${pill('parcelado', false, 'Não')}${pill('parcelado', true, 'Sim')}</div>`;
@@ -115,7 +178,15 @@
     if (estado.saldo && L.mesDe(estado.saldo.data) === mes) conta.push({ d: estado.saldo.data, h: linha(`${dm(estado.saldo.data)} Saldo do extrato`, '', R(L.cent(estado.saldo.valor)), '') });
     conta.sort((a, b) => b.d.localeCompare(a.d));
     const prov = ((cfg && cfg.provisoes) || []).slice().sort((a, b) => a.data.localeCompare(b.data));
-    const provHtml = prov.length ? `<div class="grupo">Provisões (a cobrar; não mudam o saldo)</div><div class="card">${prov.map(p => linha(`${dm(p.data)} ${p.desc}`, NOME_CONTA[p.conta] || '', `${p.tipo === 'C' ? '+' : '−'}${R(L.cent(p.valor))}`, 'wr')).join('')}</div>` : '';
+    const cxM = estado.saldo ? L.resumoCaixa(0, cfg, estado.contas, mes, estado.config[L.somaMes(mes, 1)]) : null;
+    const provVis = cxM ? prov.filter(p => !cxM.substituidas.includes(p)) : prov;
+    const contasM = (estado.contas || []).filter(c => L.mesDe(c.vencimento) === mes).sort((a, b) => a.vencimento.localeCompare(b.vencimento));
+    const linhaConta = c => `<div class="mov" ${c.status === 'emitida' ? `data-editar-conta="${esc(c.id)}" role="button" tabindex="0"` : ''}><span>${esc(dm(c.vencimento) + ' ' + nomeConta(c))}<small class="${c.status !== 'paga' && c.vencimento < hoje() ? 'neg' : ''}">A pagar · ${situacaoConta(c)}</small></span><span class="num ${c.status === 'paga' ? '' : 'neg'}">−${R(c.valorCent)}</span></div>`;
+    const estM = L.estimativas(mes, cfg, estado.contas);
+    const contasHtml = (contasM.length ? `<div class="grupo" id="gContas">Contas emitidas (você registrou)</div><div class="card">${contasM.map(linhaConta).join('')}</div>` : '')
+      + (estM.length ? `<div class="grupo" id="gEstimadas">Ainda estimadas (sem conta emitida)</div><div class="card">${estM.map(e => linha(e.desc, e.base, `−${R(e.valor)}`, 'wr')).join('')}</div>` : '')
+      + (contasM.length ? '<div class="lb" style="margin-bottom:12px">Toque na conta emitida para editar ou apagar. No fechamento, o Claude confere com o extrato e marca como paga.</div>' : '');
+    const provHtml = contasHtml + (provVis.length ? `<div class="grupo">Provisões (a cobrar; não mudam o saldo)</div><div class="card">${provVis.map(p => linha(`${dm(p.data)} ${p.desc}`, NOME_CONTA[p.conta] || '', `${p.tipo === 'C' ? '+' : '−'}${R(L.cent(p.valor))}`, 'wr')).join('')}</div>` : '');
     // Cartao
     const fat = L.fatura(mes, cfg, estado.lancamentos);
     const histCartao = estado.lancamentos.filter(l => l.origem === 'historico' && l.tipo_doc === 'fatura' && L.mesDe(l.data) === mes);
@@ -260,14 +331,21 @@
     $('#tela').innerHTML = TELAS[tela](extra);
     document.querySelectorAll('.abas button').forEach(b => b.classList.toggle('on', b.dataset.tela === tela));
   }
-  function irPara(t) { tela = t; if (t !== 'registrar') editando = null; window.scrollTo(0, 0); desenhar(); }
+  function irPara(t) { tela = t; if (t !== 'registrar') { editando = null; editandoConta = null; } window.scrollTo(0, 0); desenhar(); }
 
   document.addEventListener('click', async ev => {
-    const b = ev.target.closest('button,[data-editar]'); if (!b) return;
-    if (b.dataset.tela) return irPara(b.dataset.tela === 'registrar' && !editando ? (rasc = novoRascunho(), 'registrar') : b.dataset.tela);
+    const b = ev.target.closest('button,[data-editar],[data-editar-conta]'); if (!b) return;
+    if (b.dataset.tela) return irPara(b.dataset.tela === 'registrar' && !editando && !editandoConta ? (rasc = novoRascunho(), rascC = novaConta(), modoReg = 'gasto', 'registrar') : b.dataset.tela);
     if (b.id === 'mesAnt') { mes = L.somaMes(mes, -1); return desenhar(); }
     if (b.id === 'mesProx') { mes = L.somaMes(mes, 1); return desenhar(); }
     if (b.dataset.campo) { lerForm(); const v = b.dataset.valor; rasc[b.dataset.campo] = v === 'true' ? true : v === 'false' ? false : v; if (b.dataset.campo === 'parcelado' && !rasc.parcelado) rasc.parcelas = 1; if (b.dataset.campo === 'parcelado' && rasc.parcelado) { rasc.tipo = 'credito'; if (Number(rasc.parcelas) < 2) rasc.parcelas = 2; } return desenhar(); }
+    if (b.dataset.modo) { if (modoReg === 'gasto') lerForm(); else lerConta(); modoReg = b.dataset.modo; return desenhar(); }
+    if (b.dataset.cc) { lerConta(); rascC.chave = b.dataset.cc; return desenhar(); }
+    if (b.dataset.editarConta) {
+      const c = (estado.contas || []).find(x => x.id === b.dataset.editarConta); if (!c || c.status !== 'emitida') return;
+      editandoConta = c.id; modoReg = 'conta'; rascC = { chave: c.chave, descricao: c.descricao || '', valor: R(c.valorCent), vencimento: c.vencimento };
+      tela = 'registrar'; return desenhar();
+    }
     if (b.dataset.filtro) { filtroMov = b.dataset.filtro; return desenhar(); }
     if (b.dataset.aba) { aba = b.dataset.aba; return desenhar(); }
     if (b.dataset.evo) { filtroEvo = b.dataset.evo; return desenhar(); }
@@ -277,15 +355,27 @@
       tela = 'registrar'; return desenhar();
     }
     const acao = b.dataset.acao;
+    if (acao === 'apagarConta') { estado.contas = (estado.contas || []).filter(x => x.id !== editandoConta); editandoConta = null; rascC = novaConta(); await salvar(); toast('Conta apagada.'); return irPara('movimentos'); }
+    if (acao === 'cancelarConta') { editandoConta = null; rascC = novaConta(); return irPara('movimentos'); }
     if (acao === 'apagar') { estado.lancamentos = estado.lancamentos.filter(x => x.id !== editando); editando = null; rasc = novoRascunho(); await salvar(); toast('Lançamento apagado.'); return irPara('movimentos'); }
     if (acao === 'cancelar') { editando = null; rasc = novoRascunho(); return irPara('movimentos'); }
     if (acao === 'exportarMes') { const m = L.somaMes(L.mesDe(hoje()), -1); return baixar(L.exportar(estado, m, new Date().toISOString()), `app_${m}.json`); }
     if (acao === 'exportarAgora') return baixar(L.exportar(estado, null, new Date().toISOString()), `app_copia_${hoje()}.json`);
     if (acao === 'importar') return $('#arquivo').click();
   });
-  document.addEventListener('keydown', ev => { if (ev.key === 'Enter' && ev.target.dataset && ev.target.dataset.editar) ev.target.click(); });
+  document.addEventListener('keydown', ev => { if (ev.key === 'Enter' && ev.target.dataset && (ev.target.dataset.editar || ev.target.dataset.editarConta)) ev.target.click(); });
   document.addEventListener('submit', async ev => {
-    ev.preventDefault(); lerForm();
+    ev.preventDefault();
+    if (ev.target.id === 'formConta') {
+      lerConta(); const c = montarConta(), erros = L.validarConta(c, hoje());
+      if (erros.length) return desenhar(erros);
+      estado.contas = estado.contas || [];
+      const i = estado.contas.findIndex(x => x.id === c.id);
+      if (i >= 0) estado.contas[i] = c; else estado.contas.push(c);
+      await salvar(); editandoConta = null; rascC = novaConta(); mes = L.mesDe(hoje());
+      toast('Conta salva como emitida.'); return irPara('inicio');
+    }
+    lerForm();
     const l = montar(), erros = L.validar(l);
     if (erros.length) return desenhar(erros);
     const i = estado.lancamentos.findIndex(x => x.id === l.id);
@@ -293,7 +383,8 @@
     await salvar(); editando = null; rasc = novoRascunho(); mes = L.mesTeto(l, 1);
     toast(`Salvo. Conta no teto de ${nomeMes(mes)}.`); irPara('inicio');
   });
-  document.addEventListener('input', ev => { if (['fData'].includes(ev.target.id)) { lerForm(); const p = document.querySelector('#form .lb b'); if (p) p.textContent = previa(); } });
+  document.addEventListener('input', ev => {
+    if (['cValor', 'cVenc', 'cDesc'].includes(ev.target.id)) { lerConta(); const p = $('#previaConta'), n = previaConta(); if (p) p.outerHTML = n || '<div id="previaConta"></div>'; else if (n) { const s = $('#formConta button[type=submit]'); if (s) s.insertAdjacentHTML('beforebegin', n); } return; } if (['fData'].includes(ev.target.id)) { lerForm(); const p = document.querySelector('#form .lb b'); if (p) p.textContent = previa(); } });
   document.addEventListener('change', async ev => {
     if (ev.target.id === 'arquivo' && ev.target.files[0]) { await importar(ev.target.files[0]); ev.target.value = ''; }
     if (ev.target.dataset && ev.target.dataset.chk) { const c = estado.checklist.find(x => x.id === ev.target.dataset.chk); if (c) { c.feito = ev.target.checked; await salvar(); desenhar(); } }

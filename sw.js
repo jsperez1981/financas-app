@@ -1,5 +1,5 @@
 // Funciona sem internet: guarda os arquivos do app no aparelho. Os dados ficam no IndexedDB, nao aqui.
-const VERSAO = 'financas-v2';
+const VERSAO = 'financas-v3';
 const ARQUIVOS = ['./', 'index.html', 'css/app.css', 'js/logic.js', 'js/db.js', 'js/app.js', 'manifest.webmanifest'];
 const ICONES = ['icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png']; // opcionais: a falta de um icone nao impede o modo offline
 self.addEventListener('install', e => { e.waitUntil(caches.open(VERSAO).then(c => c.addAll(ARQUIVOS).then(() => Promise.allSettled(ICONES.map(i => c.add(i))))).then(() => self.skipWaiting())); });
