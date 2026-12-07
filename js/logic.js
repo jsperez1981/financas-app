@@ -110,7 +110,7 @@
   // ---------- Contas emitidas (so a pagar; sempre pela conta Itau) ----------
   const CONTAS = ['luz', 'gas', 'aluguel', 'condominio', 'internet', 'outra'];
   const NOME_CONTA_FIXA = { luz: 'Luz', gas: 'Gás', aluguel: 'Aluguel', condominio: 'Condomínio', internet: 'Internet/TV', outra: 'Outra' };
-  const semAcento = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+  const semAcento = s => String(s || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim();
   // Chave da conta fixa de uma estimativa (automatico) ou provisao: campo `chave` (arquivo novo) ou pelo nome
   // (arquivo antigo): so automatico de moradia fora do cartao, ou provisao de debito.
   function chaveDe(x, ehProvisao) {
