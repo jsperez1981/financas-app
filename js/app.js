@@ -32,7 +32,7 @@
     const cfg = estado.config[mes];
     const s = L.situacao(mes, cfg, estado.lancamentos);
     let h = '';
-    if (L.avisoExportar(hoje())) h += `<div class="aviso"><b>Dias 01 a 05: hora do fechamento.</b><br>Exporte o mês que fechou e coloque extratos e faturas na pasta.<button class="btn sec" data-acao="exportarMes">Exportar ${esc(nomeMes(L.somaMes(L.mesDe(hoje()), -1)))}</button></div>`;
+    if (L.avisoExportar(hoje())) h += `<div class="aviso"><b>Dias 01 a 05: hora do fechamento.</b><br>Exporte o app e coloque extratos e faturas na pasta.<button class="btn sec" data-acao="exportar">Exportar</button></div>`;
     const vencidas = (estado.contas || []).filter(c => c.status !== 'paga' && c.vencimento < hoje()).sort((a, b) => a.vencimento.localeCompare(b.vencimento));
     if (vencidas.length) h += `<div class="card" id="avisoVencidas" style="border:1.5px solid var(--br)"><div class="neg" style="font-weight:700">${vencidas.length === 1 ? '1 conta vencida' : vencidas.length + ' contas vencidas'} aguardando conferência</div>${vencidas.map(c => `<div class="linha"><span>${esc(nomeConta(c))} · venceu ${c.vencimento.slice(8, 10)}/${c.vencimento.slice(5, 7)}</span><span class="num neg">${R(c.valorCent)}</span></div>`).join('')}<div class="lb">Se já pagou, ela sai quando o Claude conferir no extrato. Se não pagou, pague hoje.</div></div>`;
     if (!s) return h + `<div class="card vazio">Sem teto para ${esc(nomeMes(mes))}.<br>Importe o arquivo de atualização na tela Conferência.</div>`;
@@ -49,7 +49,7 @@
       if (cx.reserva > 0) h += `<div class="linha" id="reserva"><span>(−) Contas emitidas de meses seguintes<small class="lb" style="display:block">${cx.posteriores.map(c => esc(nomeConta(c)) + ' de ' + c.vencimento.slice(8, 10) + '/' + c.vencimento.slice(5, 7)).join('; ')}</small></span><span class="num wr">${R(cx.reserva)}</span></div>`;
       h += `<div class="linha tot"><span>Pode usar no mês</span><span class="num">${R(cx.podeUsar)}</span></div></div>`;
     }
-    h += `<div class="card"><div class="lb">Limite do dia a dia · ainda pode gastar</div><div class="big ${s.disponivel < 0 ? 'neg' : ''}" id="limiteMes">R$ ${R(s.disponivel)}</div><div class="lb">livre do mês: ${R(s.livre)}${cfg.soConta ? ' · só PIX, débito e dinheiro' : ''}</div></div><div class="card">`;
+    h += `<div class="card"><div class="linha" style="border:0;padding-top:0"><span class="sub" style="margin:0">Dia a dia · ainda pode gastar</span><span class="num sub ${s.disponivel < 0 ? 'neg' : ''}" style="margin:0" id="limiteMes">R$ ${R(s.disponivel)}</span></div><div class="lb" style="margin-bottom:8px">livre do mês: ${R(s.livre)}${cfg.soConta ? ' · só PIX, débito e dinheiro' : ''}</div>`;
     for (const [k, nome] of env) {
       const pct = s.env[k] > 0 ? Math.min(100, Math.round(s.gasto[k] / s.env[k] * 100)) : 100;
       h += `<div class="linha" style="border:0;padding-bottom:2px"><span>${nome}</span><span class="num ${s.estourado[k] ? 'neg' : ''}">${R(s.gasto[k])} / ${R(s.env[k])}</span></div><div class="bar"><i class="${s.estourado[k] ? 'x' : ''}" style="width:${pct}%"></i></div>`;
@@ -189,13 +189,13 @@
     const provHtml = contasHtml + (provVis.length ? `<div class="grupo">Provisões (a cobrar; não mudam o saldo)</div><div class="card">${provVis.map(p => linha(`${dm(p.data)} ${p.desc}`, NOME_CONTA[p.conta] || '', `${p.tipo === 'C' ? '+' : '−'}${R(L.cent(p.valor))}`, 'wr')).join('')}</div>` : '');
     // Cartao
     const fat = L.fatura(mes, cfg, estado.lancamentos);
-    const histCartao = estado.lancamentos.filter(l => l.origem === 'historico' && l.tipo_doc === 'fatura' && L.mesDe(l.data) === mes);
+    const histCartao = estado.lancamentos.filter(l => l.origem === 'historico' && l.tipo_doc === 'fatura' && L.mesComp(l) === mes);   // M3-b: pelo mes da fatura
     const prox = L.fatura(L.somaMes(mes, 1), estado.config[L.somaMes(mes, 1)], estado.lancamentos);
     const cartaoHtml = () => {
       let c = `<div class="card"><div class="lb">Cartão 1760 · fatura que vence em ${esc(nomeMes(mes))} · fecha dia 28</div><div class="big" id="faturaTotal">R$ ${R(fat.total)}</div><div class="lb">registrado + identificado nas faturas</div></div>`;
       c += `<div class="grupo">Você registrou</div><div class="card">${fat.registrados.length ? fat.registrados.map(p => { const l = estado.lancamentos.find(x => x.id === p.id); return linha(`${dm(l.data)} ${l.descricao}${p.de > 1 ? ` ${p.parcela}/${p.de}` : ''}`, L.NOME_CAT[l.categoria], `−${R(p.valor)}`, 'neg', l.id); }).join('') : '<div class="lb">Nada registrado para esta fatura.</div>'}</div>`;
       if (fat.identificados.length || fat.aIdentificar.length) c += `<div class="grupo">Identificado nas faturas</div><div class="card">${fat.identificados.map(a => linha(a.desc, L.NOME_CAT[a.cat || a.grupo] || a.grupo, `−${R(L.cent(a.valor))}`, 'neg')).join('')}${fat.aIdentificar.length ? linha('Assinaturas', 'cartão a identificar no próximo fechamento', 'a identificar', 'wr') : ''}</div>`;
-      if (histCartao.length) c += `<div class="grupo">Histórico das faturas</div><div class="card">${histCartao.sort((a, b) => b.data.localeCompare(a.data)).map(l => linha(`${dm(l.data)} ${l.descricao}`, `Fatura ${l.cartao || ''} · ${L.NOME_CAT[l.categoria] || l.categoria}`, `${l.natureza === 'C' ? '+' : '−'}${R(l.valorCent)}`, l.natureza === 'C' ? 'ok' : 'neg')).join('')}</div>`;
+      if (histCartao.length) c += `<div class="grupo">Histórico das faturas</div><div class="card">${histCartao.sort((a, b) => b.data.localeCompare(a.data)).map(l => linha(`${dm(l.data)} ${l.descricao}`, `Fatura ${String(l.cartao || '').slice(0, 4)} · ${L.NOME_CAT[l.categoria] || l.categoria}`, `${l.natureza === 'C' ? '+' : '−'}${R(l.valorCent)}`, l.natureza === 'C' ? 'ok' : 'neg')).join('')}</div>`;
       c += `<div class="card"><div class="lb">Próxima fatura (${esc(nomeMes(L.somaMes(mes, 1)))})</div>R$ <span id="faturaProx">${R(prox.total)}</span></div>`;
       return c;
     };
@@ -213,63 +213,66 @@
   }
 
   // ---------- Graficos ----------
-  const CORES = { alimentacao: '#141210', transporte: '#c8371e', diversos: '#8a847a', saude: '#2f6b3a', educacao: '#b07d2a', assinaturas: '#5b6fa8', parcelas: '#b9b3a8' };
-  function gastoMes(m, cat) {
-    const cfg = estado.config[m];
-    let t = 0;
-    const vale = c => cat === 'total' ? true : (cat === c);
-    if (cfg) {
-      for (const p of L.pesos(estado.lancamentos)) if (p.mes === m && vale(p.cat) && !(cfg.soConta && p.tipo === 'credito')) t += p.valor;
-      if (cat === 'total') (cfg.automaticos || []).filter(a => a.noTeto).forEach(a => { t += L.cent(a.valor); });
-      else (cfg.automaticos || []).filter(a => a.noTeto && a.cat === cat).forEach(a => { t += L.cent(a.valor); });
-      return { v: t, plano: true };
-    }
-    const varCats = ['alimentacao', 'transporte', 'diversos', 'saude', 'educacao', 'assinaturas'];
-    for (const l of estado.lancamentos) if (l.origem === 'historico' && l.natureza !== 'C' && L.mesDe(l.data) === m && (cat === 'total' ? varCats.includes(l.categoria) : l.categoria === cat)) t += l.valorCent;
-    return { v: t, plano: false };
+  // So gastos (regra do usuario). Categoria: 2 graficos (todos os gastos e dia a dia). Mes a mes: valor em cima da barra + tabela.
+  // Dividas: mes atual e futuros = posicao (parcela mensal e quantas faltam); meses passados = o que foi pago no mes.
+  const CORES = { alimentacao: '#141210', transporte: '#c8371e', diversos: '#8a847a', saude: '#2f6b3a', educacao: '#b07d2a', assinaturas: '#5b6fa8',
+    moradia: '#4a6b7d', dividas: '#7d3c4a', seguros: '#6b5a8a', previdencia: '#3d7d6b', tarifas: '#b0705a', ipva: '#9a9a4a' };
+  const mil = c => (c / 100000).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  function rosca(titulo, g, idc) {
+    const fatias = Object.entries(g.porCat).sort((a, b) => b[1] - a[1]).map(([c, v]) => [L.NOME_CAT[c] || c, v, CORES[c] || '#b9b3a8']);
+    let h = `<div class="card" id="${idc}"><p class="sub">${titulo}</p>`;
+    if (!g.total) return h + `<div class="lb">Sem gastos em ${esc(nomeMes(g.mes))}.</div></div>`;
+    let ang = 0; const C = 2 * Math.PI * 50;
+    const arcos = fatias.map(f => { const len = f[1] / g.total * C, a = `<circle cx="80" cy="80" r="50" fill="none" stroke="${f[2]}" stroke-width="24" stroke-dasharray="${len} ${C}" stroke-dashoffset="${-ang}" transform="rotate(-90 80 80)"/>`; ang += len; return a; }).join('');
+    h += `<svg viewBox="0 0 160 160" width="100%" style="max-width:220px;display:block;margin:0 auto" role="img" aria-label="${esc(titulo)}">${arcos}<text x="80" y="84" text-anchor="middle" style="font-size:13px;fill:var(--ink)">${R(g.total)}</text></svg>`;
+    h += `<div class="lb" style="text-align:center;margin-bottom:6px">${g.fonte === 'estimado' ? 'estimado (plano + seus registros)' : g.fonte === 'realizado' ? 'realizado (extrato e faturas + seus registros)' : ''}</div>`;
+    return h + fatias.map(f => `<div class="linha"><span><span class="leg" style="background:${f[2]}"></span>${esc(f[0])}</span><span class="num">${R(f[1])}</span></div>`).join('') + '</div>';
   }
   function telaGraficos() {
     const sub = (v, n) => `<button class="pill ${aba === v ? 'on' : ''}" data-aba="${v}">${n}</button>`;
     let h = `<div class="pills">${sub('categoria', 'Categoria')}${sub('evolucao', 'Mês a mês')}${sub('dividas', 'Dívidas')}</div>`;
+    const atual = L.mesDe(hoje());
     if (aba === 'categoria') {
-      const cfg = estado.config[mes], s = L.situacao(mes, cfg, estado.lancamentos);
-      const fatias = [];
-      if (s) {
-        ['alimentacao', 'transporte', 'diversos', 'saude', 'educacao'].forEach(c => { if (s.porCat[c]) fatias.push([L.NOME_CAT[c], s.porCat[c], CORES[c]]); });
-        const assin = (cfg.automaticos || []).filter(a => a.noTeto && a.grupo === 'assinaturas').reduce((x, a) => x + L.cent(a.valor), 0);
-        const parc = (cfg.automaticos || []).filter(a => a.noTeto && a.grupo !== 'assinaturas').reduce((x, a) => x + L.cent(a.valor), 0);
-        if (assin) fatias.push(['Assinaturas', assin, CORES.assinaturas]);
-        if (parc) fatias.push(['Parcelas antigas', parc, CORES.parcelas]);
-      } else {
-        const g = {}; estado.lancamentos.filter(l => l.origem === 'historico' && l.natureza !== 'C' && L.mesDe(l.data) === mes).forEach(l => { g[l.categoria] = (g[l.categoria] || 0) + l.valorCent; });
-        Object.entries(g).sort((a, b) => b[1] - a[1]).forEach(([c, v]) => fatias.push([L.NOME_CAT[c] || c, v, CORES[c] || CORES.parcelas]));
-      }
-      const tot = fatias.reduce((x, f) => x + f[1], 0);
-      if (!tot) return h + `<div class="card vazio">Sem gastos em ${esc(nomeMes(mes))}.</div>`;
-      let ang = 0; const C = 2 * Math.PI * 50;
-      const arcos = fatias.map(f => { const len = f[1] / tot * C, a = `<circle cx="80" cy="80" r="50" fill="none" stroke="${f[2]}" stroke-width="24" stroke-dasharray="${len} ${C}" stroke-dashoffset="${-ang}" transform="rotate(-90 80 80)"/>`; ang += len; return a; }).join('');
-      h += `<div class="card"><svg viewBox="0 0 160 160" width="100%" style="max-width:260px;display:block;margin:0 auto" role="img" aria-label="Gastos por categoria">${arcos}<text x="80" y="84" text-anchor="middle" style="font-size:14px;fill:var(--ink)">${R(tot)}</text></svg>`;
-      h += fatias.sort((a, b) => b[1] - a[1]).map(f => `<div class="linha"><span><span class="leg" style="background:${f[2]}"></span>${esc(f[0])}</span><span class="num">${R(f[1])}</span></div>`).join('') + '</div>';
+      h += rosca('Todos os gastos', L.gastosMes(mes, estado.config[mes], estado.lancamentos, 'todos'), 'gTodos');
+      h += rosca('Dia a dia (o que pesa no teto)', L.gastosMes(mes, estado.config[mes], estado.lancamentos, 'dia'), 'gDia');
     } else if (aba === 'evolucao') {
-      const cats = [['total', 'Total'], ['alimentacao', 'Alimentação'], ['transporte', 'Transporte'], ['diversos', 'Diversos'], ['saude', 'Saúde'], ['educacao', 'Educação']];
+      const cats = [['total', 'Total do dia a dia'], ['alimentacao', 'Alimentação'], ['transporte', 'Transporte'], ['diversos', 'Diversos'], ['saude', 'Saúde'], ['educacao', 'Educação']];
       h += `<div class="pills">${cats.map(([v, n]) => `<button class="pill ${filtroEvo === v ? 'on' : ''}" data-evo="${v}">${n}</button>`).join('')}</div>`;
-      const ms = []; for (let i = -6; i <= 5; i++) ms.push(L.somaMes(mes, i));
-      const atual = L.mesDe(hoje());
-      const dados = ms.map(m => ({ m, futuro: m > atual, ...gastoMes(m, filtroEvo) }));
-      const max = Math.max(1, ...dados.map(d => d.v), filtroEvo === 'total' ? 400000 : 0);
-      const W = 320, H = 180, bw = W / 12;
-      const barras = dados.map((d, i) => { const hh = d.v / max * (H - 30); return `<rect x="${i * bw + 3}" y="${H - 20 - hh}" width="${bw - 6}" height="${hh}" rx="2" fill="${d.futuro ? 'url(#listra)' : d.plano ? 'var(--ink)' : '#8a847a'}" ${d.futuro ? 'stroke="#8a847a" stroke-width="0.6" data-futuro="1"' : ''}><title>${esc(nomeMes(d.m))}${d.futuro ? ' (estimado)' : ''}: ${R(d.v)}</title></rect><text x="${i * bw + bw / 2}" y="${H - 6}" text-anchor="middle">${MESES[Number(d.m.slice(5, 7)) - 1].slice(0, 3)}</text>`; }).join('');
-      const linha = filtroEvo === 'total' ? `<line x1="0" x2="${W}" y1="${H - 20 - 400000 / max * (H - 30)}" y2="${H - 20 - 400000 / max * (H - 30)}" stroke="#c8371e" stroke-dasharray="4 3"/>` : '';
-      const comPlano = dados.filter(d => d.plano && !d.futuro && d.v && !(estado.config[d.m] || {}).soConta);
-      h += `<div class="card"><svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Gasto mês a mês"><defs><pattern id="listra" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="2" height="4" fill="#8a847a"/></pattern></defs>${barras}${linha}</svg><div class="lb">${filtroEvo === 'total' ? 'Linha vermelha: teto de 4.000. ' : ''}Cinza: antes do plano · preto: realizado · listrado: futuro estimado (assinaturas e parcelas já contratadas).</div>`;
-      const prox = dados.find(d => d.futuro); if (prox) h += `<div class="linha"><span>${esc(nomeMes(prox.m).replace(/^./, c => c.toUpperCase()))} (estimado)</span><span class="num" id="estimadoProx">${R(prox.v)}</span></div>`;
-      if (comPlano.length) { const mx = comPlano.reduce((a, b) => b.v > a.v ? b : a), mn = comPlano.reduce((a, b) => b.v < a.v ? b : a); h += `<div class="linha"><span>Maior mês</span><span class="num">${esc(nomeMes(mx.m))}: ${R(mx.v)}</span></div><div class="linha"><span>Menor mês</span><span class="num">${esc(nomeMes(mn.m))}: ${R(mn.v)}</span></div>`; }
-      h += '</div>';
+      const ms = []; for (let i = -5; i <= 6; i++) ms.push(L.somaMes(mes, i));
+      const dados = ms.map(m => { const g = L.gastosMes(m, estado.config[m], estado.lancamentos, 'dia'); const cfg = estado.config[m];
+        return { m, v: filtroEvo === 'total' ? g.total : (g.porCat[filtroEvo] || 0), est: g.fonte === 'estimado' || m > atual, vazio: g.fonte === 'sem dados', teto: cfg && filtroEvo === 'total' ? L.cent(cfg.teto) : null }; });
+      const max = Math.max(1, ...dados.map(d => d.v), ...dados.map(d => d.teto || 0));
+      const W = 320, H = 190, bw = W / 12, topo = 16;
+      const y = v => H - 20 - v / max * (H - 20 - topo);
+      const barras = dados.map((d, i) => { const hh = H - 20 - y(d.v); return `<rect x="${i * bw + 3}" y="${y(d.v)}" width="${bw - 6}" height="${hh}" rx="2" fill="${d.est ? 'url(#listra)' : 'var(--ink)'}" ${d.est ? 'stroke="#8a847a" stroke-width="0.6" data-futuro="1"' : ''}/>${d.v ? `<text x="${i * bw + bw / 2}" y="${y(d.v) - 3}" text-anchor="middle" style="font-size:8.5px;fill:var(--ink)" data-valor="${d.m}">${mil(d.v)}</text>` : ''}<text x="${i * bw + bw / 2}" y="${H - 6}" text-anchor="middle">${MESES[Number(d.m.slice(5, 7)) - 1].slice(0, 3)}</text>`; }).join('');
+      const tetos = dados.map((d, i) => d.teto ? `<line x1="${i * bw + 1}" x2="${(i + 1) * bw - 1}" y1="${y(d.teto)}" y2="${y(d.teto)}" stroke="#c8371e" stroke-dasharray="3 2"/>` : '').join('');
+      h += `<div class="card"><svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Gasto mês a mês"><defs><pattern id="listra" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="2" height="4" fill="#8a847a"/></pattern></defs>${barras}${tetos}</svg>
+        <div class="lb">Valores em mil reais. Preto: realizado · listrado: estimado${filtroEvo === 'total' ? ' · tracejado vermelho: teto' : ''}.</div></div>`;
+      h += `<div class="card"><table class="tab" id="tabMeses"><tr><th>Mês</th><th>Gasto</th>${filtroEvo === 'total' ? '<th>Teto</th>' : ''}</tr>${dados.map(d => `<tr class="${d.est ? 'fut' : ''} ${d.m === mes ? 'sel' : ''}"><td>${MESES[Number(d.m.slice(5, 7)) - 1].slice(0, 3)}/${d.m.slice(2, 4)}</td><td>${d.vazio ? '-' : R(d.v) + (d.est ? ' (est.)' : '')}</td>${filtroEvo === 'total' ? `<td>${d.teto ? R(d.teto) : '-'}</td>` : ''}</tr>`).join('')}</table></div>`;
     } else {
+      // Quadro "Parcelas por mes": dividas + contas fixas (aluguel, condominio, luz, gas, internet/TV) + assinaturas.
       const ds = estado.dividas || [];
-      if (!ds.length) return h + '<div class="card vazio">Sem dívidas carregadas. Importe o arquivo de atualização.</div>';
-      h += '<div class="card">' + ds.map(d => { const pct = Math.round(d.restantes / d.total * 100); return `<div class="linha" style="border:0;padding-bottom:2px"><span>${esc(d.nome)}</span><span class="num">${d.restantes} de ${d.total}</span></div><div class="bar"><i style="width:${100 - pct}%;background:var(--ok)"></i></div>`; }).join('');
-      h += `<div class="linha"><span>Parcela total por mês</span><span class="num">R$ ${R(ds.reduce((x, d) => x + L.cent(d.parcela), 0))}</span></div></div>`;
+      const dm = d => d.slice(8, 10) + '/' + d.slice(5, 7);
+      const lin = (nome, sub, v) => `<div class="linha"><span>${esc(nome)}${sub ? `<small class="lb" style="display:block">${esc(sub)}</small>` : ''}</span><span class="num">${v < 0 ? '−' + R(-v) : R(v)}</span></div>`;
+      const tot = (n, v) => `<div class="linha tot"><span>${n}</span><span class="num">${R(v)}</span></div>`;
+      const pagos = () => {
+        const p = L.pagamentosDividas(mes, estado.lancamentos), f = L.fixasPagas(mes, estado.lancamentos);
+        let c = '<div class="lb sec-t">Dívidas</div>' + (p.itens.length ? p.itens.map(l => lin(l.item || l.descricao, `${l.tipo_doc === 'fatura' ? 'na fatura do cartão ' + String(l.cartao).slice(0, 4) : dm(l.data)}${l.antecipada ? ' · antecipada' : ''}`, l.valorCent)).join('') : '<div class="lb">Nenhum pagamento de dívida.</div>');
+        c += '<div class="lb sec-t">Contas fixas e assinaturas</div>' + (f.itens.length ? f.itens.map(i => lin(i.nome, `${i.cartao ? 'na fatura do cartão ' + String(i.cartao).slice(0, 4) : dm(i.data)}${i.valor < 0 ? ' · reembolso' : ''}`, i.valor)).join('') : '<div class="lb">Nenhuma conta fixa ou assinatura.</div>');
+        return c + tot('Total pago', p.total + f.total);
+      };
+      if (mes < atual) return h + `<div class="card" id="dvPagos"><p class="sub">Pago em ${esc(nomeMes(mes))}</p>${pagos()}<div class="lb" style="margin-top:6px">Compra no cartão conta no mês da fatura. Item que não aparece não foi pago no mês ou não existe mais.</div></div>`;
+      // Mes atual e futuros: quadro unico, cada linha com pago ou aberto.
+      const q = L.quadroMes(mes, ds, estado.config[mes], estado.lancamentos, estado.contas);
+      const nm = m => MESES[Number(m.slice(5, 7)) - 1].slice(0, 3) + '/' + m.slice(2, 4);
+      const st = i => i.status === 'pago' ? `<b class="ok">pago</b>${i.cartao ? ' na fatura do cartão ' + String(i.cartao).slice(0, 4) : i.data ? ' ' + dm(i.data) : ''}` : '<b class="neg">aberto</b>';
+      const linQ = (i, sub) => `<div class="linha" data-status="${i.status}"><span>${esc(i.nome)}<small class="lb" style="display:block">${st(i)}${sub ? ' · ' + esc(sub) : ''}</small></span><span class="num">${i.valor < 0 ? '−' + R(-i.valor) : R(i.valor)}</span></div>`;
+      const subD = i => [i.antecipada ? 'antecipada' + (i.parcelaDe && i.parcelaDe !== mes ? ', parcela de ' + nm(i.parcelaDe) : '') : '', i.restantes != null ? `faltam ${i.restantes} de ${i.total}` : '', i.obs || ''].filter(Boolean).join(' · ');
+      const subF = i => i.status === 'pago' ? (i.reembolso ? 'reembolso' : '') : i.situacao;
+      const dv = q.itens.filter(i => i.grupo === 'dividas'), fx = q.itens.filter(i => i.grupo === 'fixas');
+      let c = '<div class="lb sec-t">Dívidas</div>' + (dv.length ? dv.map(i => linQ(i, subD(i))).join('') : '<div class="lb">Sem dívidas carregadas. Importe o arquivo de atualização.</div>');
+      c += '<div class="lb sec-t">Contas fixas e assinaturas</div>' + (fx.length ? fx.map(i => linQ(i, subF(i))).join('') : '<div class="lb">Nenhuma conta fixa ou assinatura neste mês.</div>');
+      h += `<div class="card" id="dvPosicao"><p class="sub">Dívidas e contas de ${esc(nomeMes(mes))}</p>${c}${tot('Pago', q.pago)}<div class="linha"><span>Em aberto</span><span class="num">${R(q.aberto)}</span></div>${tot('Total do mês', q.total)}<div class="lb" style="margin-top:6px">Dívidas: posição do último arquivo de atualização${estado.saldo ? ' (' + dm(estado.saldo.data) + ')' : ''}. Pago: confirmado no extrato ou na fatura. Contas: plano do mês; com conta emitida, vale a conta.</div></div>`;
     }
     return h;
   }
@@ -284,8 +287,7 @@
       h += (c.diferencas || []).map(d => `<div class="linha"><span class="${cor[d.tipo] || ''}">${esc(d.texto)}<small class="lb" style="display:block">${esc(d.detalhe || '')}</small></span></div>`).join('');
       h += '<div class="lb" style="margin-top:8px">Cada diferença recebe o motivo e é corrigida ou sinalizada.</div></div>';
     } else h += '<div class="card vazio">Nenhuma conferência ainda. Ela chega no arquivo de atualização depois do fechamento.</div>';
-    const ant = L.somaMes(L.mesDe(hoje()), -1);
-    h += `<div class="card"><button class="btn" data-acao="exportarMes">Exportar ${esc(nomeMes(ant))}</button><button class="btn sec" data-acao="exportarAgora">Exportar agora (cópia de segurança)</button><button class="btn sec" data-acao="importar">Importar atualização</button>
+    h += `<div class="card"><button class="btn" data-acao="exportar">Exportar</button><div class="lb" style="margin:6px 0 4px">Leva tudo o que está no app (gastos, contas e checklist). Serve para o fechamento e como cópia de segurança.</div><button class="btn sec" data-acao="importar">Importar atualização</button>
       <div class="lb" style="margin-top:10px">Salve e busque os arquivos em OneDrive › Documentos › Financas_Pessoais › 07_App.</div></div>`;
     return h;
   }
@@ -359,8 +361,7 @@
     if (acao === 'cancelarConta') { editandoConta = null; rascC = novaConta(); return irPara('movimentos'); }
     if (acao === 'apagar') { estado.lancamentos = estado.lancamentos.filter(x => x.id !== editando); editando = null; rasc = novoRascunho(); await salvar(); toast('Lançamento apagado.'); return irPara('movimentos'); }
     if (acao === 'cancelar') { editando = null; rasc = novoRascunho(); return irPara('movimentos'); }
-    if (acao === 'exportarMes') { const m = L.somaMes(L.mesDe(hoje()), -1); return baixar(L.exportar(estado, m, new Date().toISOString()), `app_${m}.json`); }
-    if (acao === 'exportarAgora') return baixar(L.exportar(estado, null, new Date().toISOString()), `app_copia_${hoje()}.json`);
+    if (acao === 'exportar') return baixar(L.exportar(estado, L.mesDe(hoje()), new Date().toISOString()), `app_${hoje()}.json`);
     if (acao === 'importar') return $('#arquivo').click();
   });
   document.addEventListener('keydown', ev => { if (ev.key === 'Enter' && ev.target.dataset && (ev.target.dataset.editar || ev.target.dataset.editarConta)) ev.target.click(); });
