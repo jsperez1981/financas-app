@@ -264,6 +264,22 @@
     return { itens, pago: soma('pago'), aberto: soma('aberto'), total: soma('pago') + soma('aberto') };
   }
 
+  // P2: faturas do mes que ja vieram no arquivo (historico de fatura pelo mes da fatura).
+  // Total por cartao = compras e encargos menos estornos (pagamento da fatura anterior fica fora). Antecipadas em linha propria.
+  // Sem fatura no arquivo: null (a tela continua com registrado + identificado).
+  function resumoFaturas(mes, lancs, faturasPagas) {
+    const ls = lancs.filter(l => l.origem === 'historico' && l.tipo_doc === 'fatura' && mesComp(l) === mes && l.categoria !== 'neutros');
+    if (!ls.length) return null;
+    const por = {}, cartoesAnt = new Set(); let antecipadas = 0;
+    for (const l of ls) {
+      const v = l.natureza === 'C' ? -l.valorCent : l.valorCent;
+      if (l.antecipada) { antecipadas += v; cartoesAnt.add(String(l.cartao || '').slice(0, 4)); } else { const c = String(l.cartao || '').slice(0, 4); por[c] = (por[c] || 0) + v; }
+    }
+    const cartoes = Object.keys(por).sort().map(c => { const p = (faturasPagas || []).find(f => f.mes === mes && f.cartao === c);
+      return { cartao: c, total: por[c], pagaEm: p && cent(p.total) === por[c] ? p.pagaEm : null }; });
+    return { cartoes, antecipadas, cartoesAntecipadas: [...cartoesAnt].sort(), total: cartoes.reduce((x, c) => x + c.total, 0) + antecipadas };
+  }
+
   // ---------- Arquivos ----------
   function exportar(estado, mes, agora) {
     return { tipo: 'exportacao', versao: VERSAO_ARQUIVO, mes: mes || null, exportado_em: agora,
@@ -280,7 +296,7 @@
   // Aplica um arquivo ao estado. Nunca apaga lancamentos que o arquivo nao cita.
   function aplicar(estado, arq) {
     const novo = { lancamentos: [...estado.lancamentos], config: { ...(estado.config || {}) }, checklist: [...(estado.checklist || [])],
-      dividas: estado.dividas || [], conferencia: estado.conferencia || null, fixos: { ...(estado.fixos || {}) }, saldo: estado.saldo || null, contas: (estado.contas || []).map(c => ({ ...c })) };
+      dividas: estado.dividas || [], conferencia: estado.conferencia || null, fixos: { ...(estado.fixos || {}) }, saldo: estado.saldo || null, contas: (estado.contas || []).map(c => ({ ...c })), faturasPagas: [...(estado.faturasPagas || [])] };
     const idx = new Map(novo.lancamentos.map((l, i) => [l.id, i]));
     const upsert = l => { if (idx.has(l.id)) novo.lancamentos[idx.get(l.id)] = l; else { idx.set(l.id, novo.lancamentos.length); novo.lancamentos.push(l); } };
     const upsertConta = c => { const i = novo.contas.findIndex(x => x.id === c.id); if (i >= 0) novo.contas[i] = c; else novo.contas.push(c); };
@@ -296,6 +312,8 @@
     if (arq.dividas) novo.dividas = arq.dividas;
     if (arq.saldo) novo.saldo = arq.saldo;
     if (arq.conferencia) novo.conferencia = arq.conferencia;
+    // Faturas que vieram no arquivo, com o pagamento achado no extrato (substitui a do mesmo mes e cartao).
+    for (const f of arq.faturas_pagas || []) { const i = novo.faturasPagas.findIndex(x => x.mes === f.mes && x.cartao === f.cartao); if (i >= 0) novo.faturasPagas[i] = f; else novo.faturasPagas.push(f); }
     // Contas pagas: so o Claude marca, depois de conferir no extrato. Nunca apaga conta.
     for (const p of arq.contas_pagas || []) { const c = novo.contas.find(x => x.id === p.id); if (c) Object.assign(c, { status: 'paga', pago_em: p.data || null }); }
     (arq.historico || []).forEach(upsert);
@@ -318,6 +336,6 @@
   const avisoExportar = hojeISO => Number(hojeISO.slice(8, 10)) <= 5;
 
   const api = { VERSAO_ARQUIVO, DIA_FECHAMENTO, CATEGORIAS, NOME_CAT, ENVELOPE, TIPOS, cent, reais, mesDe, somaMes, mesTeto, validar, pesos,
-    livreDoMes, envelopes, situacao, saldoReal, resumoCaixa, fatura, CONTAS, NOME_CONTA_FIXA, chaveDe, validarConta, estimativas, GASTO_TODOS, GASTO_DIA, gastosMes, pagamentosDividas, fixasPagas, fixasPlano, quadroMes, mesComp, exportar, lerArquivo, aplicar, resumo, avisoExportar };
+    livreDoMes, envelopes, situacao, saldoReal, resumoCaixa, fatura, CONTAS, NOME_CONTA_FIXA, chaveDe, validarConta, estimativas, GASTO_TODOS, GASTO_DIA, gastosMes, pagamentosDividas, fixasPagas, fixasPlano, quadroMes, resumoFaturas, mesComp, exportar, lerArquivo, aplicar, resumo, avisoExportar };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Logic = api;
 })(typeof self !== 'undefined' ? self : this);
