@@ -345,3 +345,19 @@ test('G8. 1-b: quadro unico do mes com pago/aberto; antecipada vale para o mes d
   assert.deepEqual(jan.itens.map(i => [i.nome, i.status, i.valor, !!i.antecipada]), [['Carro', 'pago', 195000, true], ['Consignado', 'aberto', 100000, false],
     ['Aluguel', 'aberto', 300000, false], ['Luz', 'aberto', 30000, false]]);
 });
+
+test('G9. P2: fatura que veio no arquivo: total por cartao (estorno abate, pagamento fica fora), antecipadas a parte, pagamento so com total igual', () => {
+  const ls = [H({ data: '2026-11-10', categoria: 'diversos', valor: 100, tipo_doc: 'fatura', competencia: '2026-12', cartao: '1111 (adicional 22)' }),
+    H({ data: '2026-11-11', categoria: 'diversos', valor: 10, natureza: 'C', tipo_doc: 'fatura', competencia: '2026-12', cartao: '1111' }),
+    H({ data: '2026-11-05', categoria: 'neutros', valor: 900, natureza: 'C', tipo_doc: 'fatura', competencia: '2026-12', cartao: '1111' }),
+    H({ data: '2026-11-12', categoria: 'tarifas', valor: 20, tipo_doc: 'fatura', competencia: '2026-12', cartao: '2222' }),
+    H({ data: '2026-12-07', categoria: 'diversos', valor: 50, tipo_doc: 'fatura', competencia: '2026-12', cartao: '3333', antecipada: true }),
+    H({ data: '2026-12-01', categoria: 'diversos', valor: 7, tipo_doc: 'fatura', competencia: '2027-01', cartao: '1111' })];
+  const pagas = [{ mes: '2026-12', cartao: '1111', total: 90, pagaEm: '2026-12-04' }, { mes: '2026-12', cartao: '2222', total: 25, pagaEm: '2026-12-04' }];
+  const r = L.resumoFaturas('2026-12', ls, pagas);
+  assert.deepEqual(r.cartoes, [{ cartao: '1111', total: 9000, pagaEm: '2026-12-04' }, { cartao: '2222', total: 2000, pagaEm: null }]);
+  assert.equal(r.antecipadas, 5000); assert.deepEqual(r.cartoesAntecipadas, ['3333']); assert.equal(r.total, 16000);
+  assert.equal(L.resumoFaturas('2027-02', ls, pagas), null);
+  const e = L.aplicar({ lancamentos: [], faturasPagas: [{ mes: '2026-12', cartao: '1111', total: 1, pagaEm: 'x' }] }, { tipo: 'atualizacao', versao: 1, faturas_pagas: pagas });
+  assert.deepEqual(e.faturasPagas, pagas);
+});
