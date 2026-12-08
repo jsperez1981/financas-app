@@ -1,4 +1,4 @@
-// Testes das regras. Rodar: node --test tests/logic.test.js
+// Testes das regras (valores ficticios). Rodar: node --test tests/logic.test.js
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const L = require('../js/logic.js');
@@ -257,4 +257,91 @@ test('C12. Chave da conta: campo novo `chave` ou pelo nome (moradia fora do cart
   assert.equal(L.chaveDe({ grupo: 'seguros', desc: 'Luz' }), null);
   assert.equal(L.chaveDe({ tipo: 'C', desc: 'Gás' }, true), null);
   assert.equal(L.chaveDe({ chave: 'luz', grupo: 'x', desc: 'qualquer' }), 'luz');
+});
+
+// ---------- Graficos: so gastos (valores ficticios) ----------
+const H = (o) => ({ id: 'h' + (++seq), origem: 'historico', tipo_doc: 'extrato', natureza: 'D', ...o, valorCent: L.cent(o.valor) });
+
+test('G1. Mes com extrato: so gastos; neutros, receitas e patrimonio ficam fora; estorno abate', () => {
+  const ls = [H({ data: '2026-09-03', categoria: 'neutros', valor: 40000 }), H({ data: '2026-09-05', categoria: 'moradia', valor: 1500 }),
+    H({ data: '2026-09-06', categoria: 'alimentacao', valor: 100 }), H({ data: '2026-09-07', categoria: 'diversos', valor: 80 }),
+    H({ data: '2026-09-08', categoria: 'diversos', valor: 30, natureza: 'C' }), H({ data: '2026-09-09', categoria: 'receitas', valor: 5000, natureza: 'C' }),
+    H({ data: '2026-09-10', categoria: 'dividas', valor: 900 })];
+  const t = L.gastosMes('2026-09', null, ls, 'todos'), d = L.gastosMes('2026-09', null, ls, 'dia');
+  assert.equal(t.fonte, 'realizado');
+  assert.deepEqual(t.porCat, { moradia: 150000, alimentacao: 10000, diversos: 5000, dividas: 90000 });
+  assert.equal(t.total, 255000);
+  assert.deepEqual(d.porCat, { alimentacao: 10000, diversos: 5000 }); assert.equal(d.total, 15000);
+});
+
+test('G2. Mes com extrato + registros do app depois da ultima data do extrato (sem contar duas vezes)', () => {
+  const ls = [H({ data: '2026-12-03', categoria: 'diversos', valor: 50 }),
+    lanc({ tipo: 'pix', data: '2026-12-02', valor: 50, categoria: 'diversos', descricao: 'ja esta no extrato' }),
+    lanc({ tipo: 'debito', data: '2026-12-08', valor: 25.5, categoria: 'alimentacao', descricao: 'Padaria' }),
+    lanc({ tipo: 'credito', cartao: '1760', data: '2026-12-08', valor: 90, categoria: 'diversos', descricao: 'vai para jan' })];
+  const g = L.gastosMes('2026-12', { teto: 1000.01, soConta: true, aPartirDe: '2026-12-07', automaticos: [] }, ls, 'dia');
+  assert.deepEqual(g.porCat, { diversos: 5000, alimentacao: 2550 });
+});
+
+test('G3. Mes sem extrato com plano: estimado = itens do plano + registros; todos inclui fixos, dia so o teto; patrimonio fora', () => {
+  const c = { teto: 4000, automaticos: [{ grupo: 'assinaturas', cat: 'assinaturas', desc: 'A', valor: 50, noTeto: true }, { grupo: 'diversos', cat: 'saude', desc: 'Farmacia', valor: 30, noTeto: true },
+    { grupo: 'moradia', desc: 'Aluguel', valor: 1000, noTeto: false }, { grupo: 'patrimonio', desc: 'Capitalizacao', valor: 100, noTeto: false }] };
+  const ls = [lanc({ tipo: 'credito', cartao: '1760', data: '2026-12-08', valor: 90, categoria: 'diversos', descricao: 'cai em jan' })];
+  const t = L.gastosMes('2027-01', c, ls, 'todos'), d = L.gastosMes('2027-01', c, ls, 'dia');
+  assert.equal(t.fonte, 'estimado');
+  assert.deepEqual(t.porCat, { assinaturas: 5000, saude: 3000, moradia: 100000, diversos: 9000 });
+  assert.deepEqual(d.porCat, { assinaturas: 5000, saude: 3000, diversos: 9000 });
+  assert.equal(L.gastosMes('2027-01', null, [], 'todos').fonte, 'sem dados');
+});
+
+test('G4. Pagamentos de dividas do mes: valor realmente pago, por data', () => {
+  const ls = [H({ data: '2026-12-07', categoria: 'dividas', valor: 300.25, descricao: 'Antecipacao' }), H({ data: '2026-12-01', categoria: 'dividas', valor: 1000.10, descricao: 'Parcela' }),
+    H({ data: '2026-12-02', categoria: 'moradia', valor: 10, descricao: 'x' }), H({ data: '2026-11-03', categoria: 'dividas', valor: 1, descricao: 'outro mes' })];
+  const p = L.pagamentosDividas('2026-12', ls);
+  assert.deepEqual(p.itens.map(l => l.valorCent), [100010, 30025]); assert.equal(p.total, 130035);
+});
+
+test('G5. L2-b: compra no cartao conta no mes da fatura (competencia); extrato pelo mes do lancamento', () => {
+  const ls = [H({ data: '2026-11-20', categoria: 'alimentacao', valor: 90, tipo_doc: 'fatura', competencia: '2026-12' }),
+    H({ data: '2026-12-04', categoria: 'moradia', valor: 3000 }), H({ data: '2026-11-10', categoria: 'diversos', valor: 50 })];
+  assert.equal(L.gastosMes('2026-12', null, ls, 'todos').total, 9000 + 300000);
+  assert.equal(L.gastosMes('2026-11', null, ls, 'todos').total, 5000);
+  const d = [H({ data: '2026-09-07', categoria: 'dividas', valor: 700, tipo_doc: 'fatura', competencia: '2026-12', antecipada: true })];
+  assert.equal(L.pagamentosDividas('2026-12', d).total, 70000); assert.equal(L.pagamentosDividas('2026-09', d).total, 0);
+});
+
+test('G6. L3-a: item do plano pago antecipado sai do grafico do mes original (e segue no teto)', () => {
+  const cfg = { teto: 4000, automaticos: [{ grupo: 'diversos', cat: 'diversos', desc: 'Loja', valor: 250, noTeto: true, antecipado: true },
+    { grupo: 'alimentacao', cat: 'alimentacao', desc: 'x', valor: 100, noTeto: true }] };
+  assert.equal(L.gastosMes('2027-02', cfg, [], 'dia').total, 10000);
+  assert.equal(L.livreDoMes(cfg), 400000 - 25000 - 10000); // C2-b: a parcela antecipada continua consumindo o teto
+});
+
+test('G7. Contas fixas e assinaturas: pagas no mes (reembolso abate) e plano com conta emitida no lugar da estimativa', () => {
+  const ls = [H({ data: '2026-12-04', categoria: 'moradia', valor: 1000, item: 'Condomínio' }), H({ data: '2026-12-07', categoria: 'moradia', valor: 40, natureza: 'C', item: 'Condomínio' }),
+    H({ data: '2026-11-13', categoria: 'assinaturas', valor: 100, item: 'Apple', tipo_doc: 'fatura', competencia: '2026-12' }), H({ data: '2026-12-01', categoria: 'moradia', valor: 10, item: 'Recarga' })];
+  const p = L.fixasPagas('2026-12', ls);
+  assert.deepEqual(p.itens.map(i => [i.nome, i.valor, i.cartao]), [['Condomínio', 100000, null], ['Condomínio', -4000, null], ['Apple', 10000, undefined]]); assert.equal(p.total, 100000 - 4000 + 10000);
+  const cfg = { automaticos: [{ grupo: 'moradia', desc: 'Luz', valor: 300, chave: 'luz', base: 'media6' }, { grupo: 'moradia', desc: 'Aluguel', valor: 3000, chave: 'aluguel', base: 'ultimo' },
+    { grupo: 'assinaturas', desc: 'Musica', valor: 40 }, { grupo: 'dividas', desc: 'x', valor: 1 }] };
+  const contas = [{ id: 'c1', chave: 'luz', valorCent: 28000, vencimento: '2027-01-04', status: 'emitida' }];
+  const f = L.fixasPlano('2027-01', cfg, contas);
+  assert.deepEqual(f.itens.map(i => [i.nome, i.valor, i.situacao, i.chave]), [['Luz', 28000, 'conta emitida', 'luz'], ['Aluguel', 300000, 'estimado', 'aluguel'], ['Musica', 4000, 'plano', null]]);
+  assert.equal(f.total, 28000 + 300000 + 4000);
+});
+
+test('G8. 1-b: quadro unico do mes com pago/aberto; antecipada vale para o mes da parcela; conta paga troca o plano', () => {
+  const ds = [{ nome: 'Carro', parcela: 2000, restantes: 23, total: 60 }, { nome: 'Consignado', parcela: 1000, restantes: 70, total: 72, obs: 'desconto no holerite' }];
+  const ls = [H({ data: '2026-12-02', categoria: 'dividas', valor: 1990, divida: 'Carro' }),
+    H({ data: '2026-12-07', categoria: 'dividas', valor: 1950, divida: 'Carro', parcelaDe: '2027-01', antecipada: true }),
+    H({ data: '2025-12-13', categoria: 'dividas', valor: 1100, item: 'Dívida protestada', tipo_doc: 'fatura', competencia: '2026-12', cartao: '9999' }),
+    H({ data: '2026-12-04', categoria: 'moradia', valor: 3000, item: 'Aluguel' })];
+  const cfgJ = { automaticos: [{ grupo: 'moradia', desc: 'Aluguel', valor: 3000, chave: 'aluguel', base: 'ultimo' }, { grupo: 'moradia', desc: 'Luz', valor: 300, chave: 'luz', base: 'media6' }] };
+  const dez = L.quadroMes('2026-12', ds, { automaticos: [{ grupo: 'moradia', desc: 'Aluguel', valor: 3000, chave: 'aluguel', base: 'ultimo' }] }, ls, []);
+  assert.deepEqual(dez.itens.map(i => [i.nome, i.status, i.valor]), [['Carro', 'pago', 199000], ['Consignado', 'aberto', 100000],
+    ['Dívida protestada', 'pago', 110000], ['Carro', 'pago', 195000], ['Aluguel', 'pago', 300000]]);
+  assert.equal(dez.pago, 199000 + 110000 + 195000 + 300000); assert.equal(dez.aberto, 100000);
+  const jan = L.quadroMes('2027-01', ds, cfgJ, ls, []);
+  assert.deepEqual(jan.itens.map(i => [i.nome, i.status, i.valor, !!i.antecipada]), [['Carro', 'pago', 195000, true], ['Consignado', 'aberto', 100000, false],
+    ['Aluguel', 'aberto', 300000, false], ['Luz', 'aberto', 30000, false]]);
 });
