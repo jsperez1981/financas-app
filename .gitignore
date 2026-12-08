@@ -6,3 +6,7 @@ tests/ui_test.py
 Telas_do_app_testadas.png
 tests/ui_contas_test.py
 tests/telas_contas/
+tests/ui_melhorias_test.py
+tests/telas_melhorias/
+tests/telas_todas.py
+tests/telas_todas/

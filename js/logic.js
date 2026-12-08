@@ -7,7 +7,7 @@
   const CATEGORIAS = ['alimentacao', 'transporte', 'diversos', 'saude', 'educacao'];
   const NOME_CAT = { alimentacao: 'Alimentação', transporte: 'Transporte', diversos: 'Diversos', saude: 'Saúde', educacao: 'Educação',
     assinaturas: 'Assinaturas', seguros: 'Seguros', moradia: 'Moradia', dividas: 'Dívidas', previdencia: 'Previdência',
-    tarifas: 'Tarifas e juros', receitas: 'Receitas', neutros: 'Neutros', ipva: 'IPVA' };
+    tarifas: 'Tarifas e juros', receitas: 'Receitas', neutros: 'Neutros', ipva: 'IPVA', patrimonio: 'Patrimônio' };
   const ENVELOPE = { alimentacao: 'alimentacao', transporte: 'transporte', diversos: 'diversos', saude: 'diversos', educacao: 'diversos' };
   const TIPOS = ['pix', 'debito', 'credito', 'dinheiro'];
 
@@ -180,6 +180,90 @@
     return { registrados, identificados, aIdentificar, totalRegistrado: totReg, totalIdentificado: totId, total: totReg + totId };
   }
 
+  // ---------- Graficos: so gastos ----------
+  // Todos os gastos: dia a dia + contas fixas, dividas, seguros, previdencia, tarifas e IPVA.
+  // Fora: neutros (transferencias entre contas, pagamento de fatura), receitas, patrimonio (capitalizacao) e repasses.
+  const GASTO_TODOS = ['alimentacao', 'transporte', 'diversos', 'saude', 'educacao', 'assinaturas', 'moradia', 'dividas', 'seguros', 'previdencia', 'tarifas', 'ipva'];
+  const GASTO_DIA = ['alimentacao', 'transporte', 'diversos', 'saude', 'educacao', 'assinaturas'];
+  const catDe = a => a.cat || a.grupo;
+  // Mes em que a linha pesa: compra no cartao = mes da fatura (competencia); extrato = mes do lancamento.
+  // Parcela antecipada = mes em que foi paga (a linha ja vem com essa competencia).
+  const mesComp = l => l.competencia || mesDe(l.data);
+  // Gastos do mes por categoria. tipo 'todos' ou 'dia'.
+  // Mes com extrato/fatura (historico): realizado = historico liquido (debitos menos estornos) + registros do app depois da ultima data do historico.
+  // Mes sem historico e com plano: estimado = itens do plano (menos os ja pagos antecipados) + registros do app que pesam no mes.
+  function gastosMes(mes, cfg, lancs, tipo) {
+    const cats = tipo === 'dia' ? GASTO_DIA : GASTO_TODOS, porCat = {};
+    const add = (c, v) => { if (cats.includes(c)) porCat[c] = (porCat[c] || 0) + v; };
+    const hist = lancs.filter(l => l.origem === 'historico' && mesComp(l) === mes && cats.includes(l.categoria));
+    let fonte = 'sem dados';
+    if (hist.length) {
+      fonte = 'realizado';
+      hist.forEach(l => add(l.categoria, l.natureza === 'C' ? -l.valorCent : l.valorCent));
+      const ult = hist.filter(l => l.tipo_doc === 'extrato').reduce((m, l) => (l.data > m ? l.data : m), '') || hist.reduce((m, l) => (l.data > m ? l.data : m), '');
+      for (const p of pesos(lancs)) if (p.data > ult && (p.tipo === 'credito' ? p.mes === mes : mesDe(p.data) === mes)) add(p.cat, p.valor);
+    } else if (cfg) {
+      fonte = 'estimado';
+      (cfg.automaticos || []).filter(a => !a.antecipado && (tipo === 'dia' ? a.noTeto : true)).forEach(a => add(catDe(a), cent(a.valor)));
+      for (const p of pesos(lancs)) if (p.mes === mes && !(cfg.soConta && p.tipo === 'credito') && !(cfg.aPartirDe && p.data < cfg.aPartirDe && p.tipo !== 'credito')) add(p.cat, p.valor);
+    }
+    Object.keys(porCat).forEach(k => { if (porCat[k] <= 0) delete porCat[k]; });
+    const total = Object.values(porCat).reduce((s, v) => s + v, 0);
+    return { mes, fonte, porCat, total };
+  }
+  // Pagamentos de dividas do mes (extrato e fatura), com o valor realmente pago (com desconto, quando houve).
+  function pagamentosDividas(mes, lancs) {
+    const ps = lancs.filter(l => l.origem === 'historico' && l.categoria === 'dividas' && l.natureza !== 'C' && mesComp(l) === mes).sort((a, b) => a.data.localeCompare(b.data));
+    return { itens: ps, total: ps.reduce((s, l) => s + l.valorCent, 0) };
+  }
+  // Contas fixas (aluguel, condominio, luz, gas, internet/TV) e assinaturas.
+  // Mes com historico: o que foi pago (estorno ou reembolso abate). Sem historico: o plano do mes, com a conta emitida no lugar da estimativa.
+  // Item que nao aparece no mes = nao foi pago ou nao existe mais.
+  const FIXAS = ['Aluguel', 'Condomínio', 'Luz', 'Gás', 'Internet/TV'];
+  function fixasPagas(mes, lancs) {
+    const itens = lancs.filter(l => l.origem === 'historico' && mesComp(l) === mes && ((l.categoria === 'moradia' && FIXAS.includes(l.item)) || l.categoria === 'assinaturas'))
+      .map(l => ({ grupo: l.categoria, nome: l.item || l.descricao, data: l.data, cartao: l.tipo_doc === 'fatura' ? l.cartao : null, valor: l.natureza === 'C' ? -l.valorCent : l.valorCent, antecipada: !!l.antecipada }))
+      .sort((a, b) => (a.grupo === b.grupo ? a.nome.localeCompare(b.nome) || a.data.localeCompare(b.data) : a.grupo === 'moradia' ? -1 : 1));
+    return { itens, total: itens.reduce((s, i) => s + i.valor, 0) };
+  }
+  function fixasPlano(mes, cfg, contas) {
+    const emit = {}; ativas(contas).filter(c => mesDe(c.vencimento) === mes && c.chave !== 'outra').forEach(c => { emit[c.chave] = (emit[c.chave] || 0) + c.valorCent; });
+    const itens = ((cfg && cfg.automaticos) || []).filter(a => a.grupo === 'moradia' || a.grupo === 'assinaturas').map(a => {
+      const k = chaveDe(a), e = k && (k in emit);
+      return { grupo: a.grupo, nome: a.desc, chave: a.cartao ? null : k, valor: e ? emit[k] : cent(a.valor), situacao: e ? 'conta emitida' : (a.base ? 'estimado' : a.cartao ? 'parcela no cartão ' + a.cartao : 'plano') };
+    }).sort((a, b) => (a.grupo === b.grupo ? 0 : a.grupo === 'moradia' ? -1 : 1));
+    return { itens, total: itens.reduce((s, i) => s + i.valor, 0) };
+  }
+
+  // Quadro unico do mes atual e dos futuros: todas as dividas e contas do mes, cada linha com pago ou aberto.
+  // Divida da posicao: paga se houver pagamento ligado a ela referente ao mes (parcela antecipada vale para o mes da parcela).
+  // Pagamentos do mes que nao sao a parcela do mes (antecipadas para meses seguintes, dividas fora da posicao) entram como linhas pagas.
+  // Contas fixas: plano do mes (conta emitida no lugar da estimativa); conta ja paga no historico do mes troca o plano pelo pago.
+  const CHAVE_ITEM = { Aluguel: 'aluguel', 'Condomínio': 'condominio', Luz: 'luz', 'Gás': 'gas', 'Internet/TV': 'internet' };
+  function quadroMes(mes, dividas, cfg, lancs, contas) {
+    const itens = [], usados = new Set();
+    const pgs = lancs.filter(l => l.origem === 'historico' && l.categoria === 'dividas' && l.natureza !== 'C');
+    const ref = l => l.parcelaDe || mesComp(l);
+    for (const d of (dividas || [])) {
+      const ps = pgs.filter(l => l.divida === d.nome && ref(l) === mes);
+      ps.forEach(l => usados.add(l.id));
+      if (ps.length) itens.push({ grupo: 'dividas', nome: d.nome, valor: ps.reduce((x, l) => x + l.valorCent, 0), status: 'pago', data: ps[ps.length - 1].data, cartao: ps.every(l => l.tipo_doc === 'fatura') ? ps[0].cartao : null, antecipada: ps.some(l => mesComp(l) !== mes), restantes: d.restantes, total: d.total, obs: d.obs });
+      else itens.push({ grupo: 'dividas', nome: d.nome, valor: cent(d.parcela), status: 'aberto', restantes: d.restantes, total: d.total, obs: d.obs });
+    }
+    pgs.filter(l => mesComp(l) === mes && !usados.has(l.id)).sort((a, b) => a.data.localeCompare(b.data))
+      .forEach(l => itens.push({ grupo: 'dividas', nome: l.item || l.divida || l.descricao, valor: l.valorCent, status: 'pago', data: l.data, cartao: l.tipo_doc === 'fatura' ? l.cartao : null, antecipada: !!l.antecipada, parcelaDe: l.parcelaDe }));
+    const pagas = fixasPagas(mes, lancs).itens, plano = fixasPlano(mes, cfg, contas).itens;
+    const chavesPagas = new Set(pagas.filter(i => i.grupo === 'moradia').map(i => CHAVE_ITEM[i.nome]));
+    const temAss = pagas.some(i => i.grupo === 'assinaturas');
+    plano.forEach(i => {
+      if (i.grupo === 'assinaturas' ? temAss : (i.chave && chavesPagas.has(i.chave))) return;
+      itens.push({ grupo: 'fixas', nome: i.nome, valor: i.valor, status: 'aberto', situacao: i.situacao });
+    });
+    pagas.forEach(i => itens.push({ grupo: 'fixas', nome: i.nome, valor: i.valor, status: 'pago', data: i.data, cartao: i.cartao, reembolso: i.valor < 0 }));
+    const soma = st => itens.filter(i => i.status === st).reduce((x, i) => x + i.valor, 0);
+    return { itens, pago: soma('pago'), aberto: soma('aberto'), total: soma('pago') + soma('aberto') };
+  }
+
   // ---------- Arquivos ----------
   function exportar(estado, mes, agora) {
     return { tipo: 'exportacao', versao: VERSAO_ARQUIVO, mes: mes || null, exportado_em: agora,
@@ -234,6 +318,6 @@
   const avisoExportar = hojeISO => Number(hojeISO.slice(8, 10)) <= 5;
 
   const api = { VERSAO_ARQUIVO, DIA_FECHAMENTO, CATEGORIAS, NOME_CAT, ENVELOPE, TIPOS, cent, reais, mesDe, somaMes, mesTeto, validar, pesos,
-    livreDoMes, envelopes, situacao, saldoReal, resumoCaixa, fatura, CONTAS, NOME_CONTA_FIXA, chaveDe, validarConta, estimativas, exportar, lerArquivo, aplicar, resumo, avisoExportar };
+    livreDoMes, envelopes, situacao, saldoReal, resumoCaixa, fatura, CONTAS, NOME_CONTA_FIXA, chaveDe, validarConta, estimativas, GASTO_TODOS, GASTO_DIA, gastosMes, pagamentosDividas, fixasPagas, fixasPlano, quadroMes, mesComp, exportar, lerArquivo, aplicar, resumo, avisoExportar };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Logic = api;
 })(typeof self !== 'undefined' ? self : this);
