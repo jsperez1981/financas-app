@@ -361,3 +361,29 @@ test('G9. P2: fatura que veio no arquivo: total por cartao (estorno abate, pagam
   const e = L.aplicar({ lancamentos: [], faturasPagas: [{ mes: '2026-12', cartao: '1111', total: 1, pagaEm: 'x' }] }, { tipo: 'atualizacao', versao: 1, faturas_pagas: pagas });
   assert.deepEqual(e.faturasPagas, pagas);
 });
+
+test('G10. Etapa 2: teto conta o extrato ate o ultimo extrato de cada conta; registro de PIX/debito so depois; credito e saque pelo registro', () => {
+  const dez = { teto: 1000.01, aPartirDe: '2026-12-07', soConta: true, automaticos: [], folgas: [] };
+  const ls = [H({ data: '2026-12-07', categoria: 'alimentacao', valor: 30, conta: 'aaa' }), H({ data: '2026-12-08', categoria: 'alimentacao', valor: 20, conta: 'aaa' }),
+    H({ data: '2026-12-07', dataCompra: '2026-12-05', categoria: 'alimentacao', valor: 99, conta: 'aaa' }),
+    H({ data: '2026-12-07', categoria: 'alimentacao', valor: 5, natureza: 'C', conta: 'aaa' }), H({ data: '2026-12-07', categoria: 'neutros', valor: 500, conta: 'aaa' }),
+    H({ data: '2026-12-05', categoria: 'diversos', valor: 7, conta: 'bbb' }),
+    lanc({ tipo: 'debito', conta: 'aaa', data: '2026-12-08', valor: 20, categoria: 'alimentacao', descricao: 'mesma compra do extrato' }),
+    lanc({ tipo: 'pix', conta: 'aaa', data: '2026-12-09', valor: 11, categoria: 'diversos', descricao: 'depois do extrato' }),
+    lanc({ tipo: 'pix', conta: 'bbb', data: '2026-12-08', valor: 4, categoria: 'transporte', descricao: 'outra conta, extrato so ate 05/12' }),
+    lanc({ tipo: 'dinheiro', conta: 'aaa', data: '2026-12-08', valor: 9, categoria: 'alimentacao', descricao: 'saque' })];
+  const s = L.situacao('2026-12', dez, ls);
+  assert.deepEqual(s.gasto, { alimentacao: 3000 + 2000 - 500 + 900, transporte: 400, diversos: 1100 });
+  assert.equal(s.totalGasto, 4500 + 900 + 400 + 1100);
+  assert.deepEqual(L.ultimoExtrato(ls), { aaa: '2026-12-08', bbb: '2026-12-05' });
+});
+
+test('G11. S3-a: divida so ate a ultima parcela (salvo pagamento no mes); divida unica do plano entra aberta', () => {
+  const ds = [{ nome: 'A', parcela: 100, restantes: 1, total: 5, ultima: '2027-01' }, { nome: 'B', parcela: 50, restantes: 10, total: 10 }];
+  const cfgS = { automaticos: [{ grupo: 'dividas', desc: 'Aparelho valor final', valor: 900, unica: true, cartao: '9999' }, { grupo: 'dividas', desc: 'Outra do plano', valor: 1 }] };
+  const jan = L.quadroMes('2027-01', ds, null, [], []), fev = L.quadroMes('2027-02', ds, cfgS, [], []);
+  assert.deepEqual(jan.itens.map(i => i.nome), ['A', 'B']);
+  assert.deepEqual(fev.itens.map(i => [i.nome, i.status, i.valor]), [['B', 'aberto', 5000], ['Aparelho valor final', 'aberto', 90000]]);
+  const pagoDepois = L.quadroMes('2027-03', ds, null, [H({ data: '2027-03-02', categoria: 'dividas', valor: 100, divida: 'A' })], []);
+  assert.deepEqual(pagoDepois.itens.map(i => [i.nome, i.status]), [['A', 'pago'], ['B', 'aberto']]);
+});

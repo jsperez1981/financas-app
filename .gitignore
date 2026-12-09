@@ -10,3 +10,5 @@ tests/ui_melhorias_test.py
 tests/telas_melhorias/
 tests/telas_todas.py
 tests/telas_todas/
+tests/fluxo_real_0912.py
+tests/telas_0912/
