@@ -273,7 +273,7 @@
       const nm = m => MESES[Number(m.slice(5, 7)) - 1].slice(0, 3) + '/' + m.slice(2, 4);
       const st = i => i.status === 'pago' ? `<b class="ok">pago</b>${i.cartao ? ' na fatura do cartão ' + String(i.cartao).slice(0, 4) : i.data ? ' ' + dm(i.data) : ''}` : '<b class="neg">aberto</b>';
       const linQ = (i, sub) => `<div class="linha" data-status="${i.status}"><span>${esc(i.nome)}<small class="lb" style="display:block">${st(i)}${sub ? ' · ' + esc(sub) : ''}</small></span><span class="num">${i.valor < 0 ? '−' + R(-i.valor) : R(i.valor)}</span></div>`;
-      const subD = i => [i.antecipada ? 'antecipada' + (i.parcelaDe && i.parcelaDe !== mes ? ', parcela de ' + nm(i.parcelaDe) : '') : '', i.restantes != null ? `faltam ${i.restantes} de ${i.total}` : '', i.obs || ''].filter(Boolean).join(' · ');
+      const subD = i => [i.unica ? (i.cartao ? 'na fatura do cartão ' + String(i.cartao).slice(0, 4) + ' · ' : '') + 'do plano (pagamento único)' : '', i.antecipada ? 'antecipada' + (i.parcelaDe && i.parcelaDe !== mes ? ', parcela de ' + nm(i.parcelaDe) : '') : '', i.restantes != null ? `faltam ${i.restantes} de ${i.total}` : '', i.obs || ''].filter(Boolean).join(' · ');
       const subF = i => i.status === 'pago' ? (i.reembolso ? 'reembolso' : '') : i.situacao;
       const dv = q.itens.filter(i => i.grupo === 'dividas'), fx = q.itens.filter(i => i.grupo === 'fixas');
       let c = '<div class="lb sec-t">Dívidas</div>' + (dv.length ? dv.map(i => linQ(i, subD(i))).join('') : '<div class="lb">Sem dívidas carregadas. Importe o arquivo de atualização.</div>');
