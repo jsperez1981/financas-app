@@ -52,7 +52,7 @@
     for (const l of lancs) {
       if (l.origem === 'historico' || !CATEGORIAS.includes(l.categoria)) continue;
       const n = Number(l.parcelas || 1);
-      for (let i = 1; i <= n; i++) out.push({ id: l.id, mes: mesTeto(l, i), cat: l.categoria, env: ENVELOPE[l.categoria], valor: l.valorCent, parcela: i, de: n, data: l.data, tipo: l.tipo });
+      for (let i = 1; i <= n; i++) out.push({ id: l.id, mes: mesTeto(l, i), cat: l.categoria, env: ENVELOPE[l.categoria], valor: l.valorCent, parcela: i, de: n, data: l.data, tipo: l.tipo, conta: l.conta || null });
     }
     return out;
   }
@@ -74,6 +74,15 @@
     return { transporte: TRANSPORTE_CENT, alimentacao, diversos: resto - alimentacao };
   }
 
+  // Ultima data de extrato de cada conta (itau, bradesco) no historico.
+  function ultimoExtrato(lancs) {
+    const u = {};
+    for (const l of lancs) if (l.origem === 'historico' && l.tipo_doc === 'extrato' && l.conta && (!u[l.conta] || l.data > u[l.conta])) u[l.conta] = l.data;
+    return u;
+  }
+  // Registro de PIX ou debito com data ate o ultimo extrato da conta: o extrato ja traz a compra.
+  const cobertoPeloExtrato = (p, ult) => (p.tipo === 'pix' || p.tipo === 'debito') && !!ult[p.conta] && p.data <= ult[p.conta];
+
   // Situacao do mes: limites, gasto por envelope e quanto ainda pode gastar.
   function situacao(mes, cfg, lancs) {
     const livre = livreDoMes(cfg);
@@ -81,10 +90,22 @@
     const env = envelopes(livre);
     const gasto = { alimentacao: 0, transporte: 0, diversos: 0 };
     const porCat = {};
+    // Etapa 2 [USUARIO 09/12]: o extrato conta no teto ate a data do ultimo extrato de cada conta; o registro do app
+    // (PIX e debito) so conta depois dessa data. Credito e dinheiro (saque) contam sempre pelo registro.
+    // Compra com data no nome da linha (ex.: "PAY PADAR 05/12") vale pela data da compra (dataCompra).
+    const ult = ultimoExtrato(lancs);
+    for (const l of lancs) {
+      if (l.origem !== 'historico' || l.tipo_doc !== 'extrato' || !CATEGORIAS.includes(l.categoria)) continue;
+      const d = l.dataCompra || l.data;
+      if (mesDe(d) !== mes || (cfg.aPartirDe && d < cfg.aPartirDe)) continue;
+      const v = l.natureza === 'C' ? -l.valorCent : l.valorCent;
+      gasto[ENVELOPE[l.categoria]] += v; porCat[l.categoria] = (porCat[l.categoria] || 0) + v;
+    }
     for (const p of pesos(lancs)) {
       if (p.mes !== mes) continue;
       if (cfg.soConta && p.tipo === 'credito') continue;
       if (cfg.aPartirDe && p.data < cfg.aPartirDe) continue;
+      if (cobertoPeloExtrato(p, ult)) continue;
       gasto[p.env] += p.valor; porCat[p.cat] = (porCat[p.cat] || 0) + p.valor;
     }
     const totalGasto = gasto.alimentacao + gasto.transporte + gasto.diversos;
@@ -246,12 +267,17 @@
     const ref = l => l.parcelaDe || mesComp(l);
     for (const d of (dividas || [])) {
       const ps = pgs.filter(l => l.divida === d.nome && ref(l) === mes);
+      // S3-a [USUARIO 09/12]: sem pagamento no mes, a divida so aparece ate a ultima parcela (campo ultima, AAAA-MM).
+      if (!ps.length && d.ultima && mes > d.ultima) continue;
       ps.forEach(l => usados.add(l.id));
       if (ps.length) itens.push({ grupo: 'dividas', nome: d.nome, valor: ps.reduce((x, l) => x + l.valorCent, 0), status: 'pago', data: ps[ps.length - 1].data, cartao: ps.every(l => l.tipo_doc === 'fatura') ? ps[0].cartao : null, antecipada: ps.some(l => mesComp(l) !== mes), restantes: d.restantes, total: d.total, obs: d.obs });
       else itens.push({ grupo: 'dividas', nome: d.nome, valor: cent(d.parcela), status: 'aberto', restantes: d.restantes, total: d.total, obs: d.obs });
     }
     pgs.filter(l => mesComp(l) === mes && !usados.has(l.id)).sort((a, b) => a.data.localeCompare(b.data))
       .forEach(l => itens.push({ grupo: 'dividas', nome: l.item || l.divida || l.descricao, valor: l.valorCent, status: 'pago', data: l.data, cartao: l.tipo_doc === 'fatura' ? l.cartao : null, antecipada: !!l.antecipada, parcelaDe: l.parcelaDe }));
+    // Divida de pagamento unico prevista no plano do mes (ex.: valor final de um aparelho na fatura).
+    ((cfg && cfg.automaticos) || []).filter(a => a.grupo === 'dividas' && a.unica)
+      .forEach(a => itens.push({ grupo: 'dividas', nome: a.desc, valor: cent(a.valor), status: 'aberto', cartao: a.cartao || null, unica: true }));
     const pagas = fixasPagas(mes, lancs).itens, plano = fixasPlano(mes, cfg, contas).itens;
     const chavesPagas = new Set(pagas.filter(i => i.grupo === 'moradia').map(i => CHAVE_ITEM[i.nome]));
     const temAss = pagas.some(i => i.grupo === 'assinaturas');
@@ -336,6 +362,6 @@
   const avisoExportar = hojeISO => Number(hojeISO.slice(8, 10)) <= 5;
 
   const api = { VERSAO_ARQUIVO, DIA_FECHAMENTO, CATEGORIAS, NOME_CAT, ENVELOPE, TIPOS, cent, reais, mesDe, somaMes, mesTeto, validar, pesos,
-    livreDoMes, envelopes, situacao, saldoReal, resumoCaixa, fatura, CONTAS, NOME_CONTA_FIXA, chaveDe, validarConta, estimativas, GASTO_TODOS, GASTO_DIA, gastosMes, pagamentosDividas, fixasPagas, fixasPlano, quadroMes, resumoFaturas, mesComp, exportar, lerArquivo, aplicar, resumo, avisoExportar };
+    livreDoMes, envelopes, situacao, saldoReal, resumoCaixa, fatura, CONTAS, NOME_CONTA_FIXA, chaveDe, validarConta, estimativas, GASTO_TODOS, GASTO_DIA, gastosMes, pagamentosDividas, ultimoExtrato, fixasPagas, fixasPlano, quadroMes, resumoFaturas, mesComp, exportar, lerArquivo, aplicar, resumo, avisoExportar };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Logic = api;
 })(typeof self !== 'undefined' ? self : this);
